@@ -1,0 +1,681 @@
+"""Fire Control console UI (single-file HTML/CSS/JS, no build step).
+
+Design language: Ethereal Glass — OLED black, amber threat accents, hairline
+glass shells (double-bezel), Space Grotesk + JetBrains Mono, spring-motion
+cubic-beziers. Built to stay readable at 20-30+ concurrent attacker sessions:
+filter chips, search, sorting, compact severity-grouped rail with DOM-diff
+live updates (selection & scroll preserved), bulk escalation, and dedicated
+HARVEST / CONTROL views.
+"""
+
+
+def dash_page() -> str:
+    return DASH
+
+
+DASH = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counter Battery — Fire Control</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#050507; --core:#0b0c10; --shell:rgba(255,255,255,.045); --line:rgba(255,255,255,.08);
+  --hair:rgba(255,255,255,.14); --txt:#e8ebf1; --mut:#7e8798; --dim:#525a6b;
+  --acc:#e8b04b; --accdim:rgba(232,176,75,.14); --red:#ff6161; --reddim:rgba(255,97,97,.12);
+  --grn:#49d68a; --blu:#6aa6ff; --vio:#a78bfa;
+  --ease:cubic-bezier(.32,.72,0,1);
+  --sans:'Space Grotesk',system-ui,-apple-system,sans-serif;
+  --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0}
+html{scrollbar-color:rgba(255,255,255,.14) transparent;scrollbar-width:thin}
+body{background:var(--bg);color:var(--txt);font:14px/1.55 var(--mono);min-height:100dvh;
+  overflow-x:hidden}
+/* ambient mesh — fixed, gradient-only (no filter blur), pointer-transparent */
+.orb{position:fixed;inset:0;pointer-events:none;z-index:0}
+.orb::before,.orb::after{content:"";position:absolute;border-radius:50%}
+.orb::before{width:52vw;height:52vw;left:-14vw;top:-18vw;
+  background:radial-gradient(circle,rgba(232,176,75,.09) 0%,rgba(232,176,75,.03) 42%,transparent 70%)}
+.orb::after{width:60vw;height:60vw;right:-18vw;bottom:-24vw;
+  background:radial-gradient(circle,rgba(167,139,250,.08) 0%,rgba(167,139,250,.025) 42%,transparent 70%)}
+/* ---------- top pill ---------- */
+.pill-nav{position:sticky;top:18px;z-index:20;width:min(1180px,calc(100% - 32px));
+  margin:18px auto 0;display:flex;align-items:center;gap:20px;padding:10px 18px;
+  background:rgba(10,11,15,.66);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid var(--line);border-radius:999px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.brand{display:flex;align-items:baseline;gap:10px;letter-spacing:.16em}
+.brand b{font:600 15px/1 var(--sans);color:var(--acc);letter-spacing:.22em}
+.brand span{font:400 11px/1 var(--mono);color:var(--dim)}
+.tabs{display:flex;gap:4px;margin-left:auto;background:rgba(255,255,255,.05);
+  border:1px solid var(--line);border-radius:999px;padding:3px}
+.tabs button{all:unset;cursor:pointer;font:500 11.5px/1 var(--mono);letter-spacing:.12em;
+  color:var(--mut);padding:7px 16px;border-radius:999px;
+  transition:color .45s var(--ease),background .45s var(--ease),transform .45s var(--ease)}
+.tabs button:hover{color:var(--txt);transform:translateY(-1px)}
+.tabs button.on{color:#0e0b04;background:var(--acc)}
+.live{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--mut);letter-spacing:.18em}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--grn);
+  animation:pulse 2.4s var(--ease) infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
+#clock{font-size:10.5px;color:var(--dim);letter-spacing:.1em}
+/* ---------- layout ---------- */
+main{position:relative;z-index:1;width:min(1180px,calc(100% - 32px));margin:26px auto 80px}
+section.view{display:none}
+section.view.on{display:block;animation:viewin .8s var(--ease)}
+@keyframes viewin{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.reveal{opacity:0;transform:translateY(16px);filter:blur(5px);
+  animation:reveal .85s var(--ease) forwards}
+@keyframes reveal{to{opacity:1;transform:none;filter:none}}
+/* double-bezel shells */
+.shell{background:var(--shell);border:1px solid var(--line);border-radius:22px;padding:9px;
+  box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.core{background:var(--core);border-radius:15px;border:1px solid rgba(255,255,255,.05);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+.eyebrow{font:500 10px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;
+  color:var(--dim);display:flex;align-items:center;gap:10px}
+.eyebrow::after{content:"";flex:1;height:1px;background:var(--line)}
+/* ---------- KPI bento ---------- */
+.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:14px}
+.kpi{padding:16px 16px 14px;transition:transform .5s var(--ease),border-color .5s var(--ease)}
+.kpi:hover{transform:translateY(-3px);border-color:var(--hair)}
+.kpi b{display:block;font:600 26px/1 var(--sans);margin:8px 0 4px;letter-spacing:-.01em}
+.kpi span{font-size:9.5px;letter-spacing:.2em;color:var(--dim)}
+.kpi.hot b{color:var(--red)} .kpi.amber b{color:var(--acc)} .kpi.cool b{color:var(--grn)}
+/* ---------- toolbar ---------- */
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{all:unset;cursor:pointer;font:500 11px/1 var(--mono);letter-spacing:.08em;
+  color:var(--mut);padding:8px 14px;border:1px solid var(--line);border-radius:999px;
+  background:rgba(255,255,255,.03);transition:all .45s var(--ease)}
+.chip:hover{color:var(--txt);border-color:var(--hair);transform:translateY(-1px)}
+.chip.on{color:#0e0b04;background:var(--acc);border-color:var(--acc)}
+.chip .n{opacity:.65;margin-left:4px}
+.tool{flex:1;min-width:180px;display:flex;align-items:center;gap:8px;padding:8px 14px;
+  background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:999px;
+  transition:border-color .45s var(--ease)}
+.tool:focus-within{border-color:var(--accdim)}
+.tool input{all:unset;flex:1;font:12px/1 var(--mono);color:var(--txt)}
+.tool input::placeholder{color:var(--dim)}
+select{all:unset;cursor:pointer;font:12px/1 var(--mono);color:var(--mut);
+  padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:rgba(255,255,255,.03)}
+select:focus{outline:none;border-color:var(--accdim)}
+/* ---------- bulk bar ---------- */
+.bulk{display:flex;align-items:center;gap:10px;margin-bottom:12px;padding:10px 16px;
+  border:1px solid rgba(232,176,75,.35);background:var(--accdim);border-radius:14px;
+  font-size:12px;color:var(--acc);transform:translateY(-8px);opacity:0;pointer-events:none;
+  transition:all .5s var(--ease)}
+.bulk.on{transform:none;opacity:1;pointer-events:auto}
+.bulk .grow{flex:1}
+.bulk button{all:unset;cursor:pointer;font:500 11px/1 var(--mono);letter-spacing:.08em;
+  padding:7px 13px;border-radius:999px;border:1px solid rgba(232,176,75,.4);color:var(--acc);
+  transition:all .4s var(--ease)}
+.bulk button:hover{background:var(--acc);color:#0e0b04;transform:scale(1.04)}
+.bulk button.danger{border-color:rgba(255,97,97,.4);color:var(--red)}
+.bulk button.danger:hover{background:var(--red);color:#140404}
+/* ---------- split ---------- */
+.split{display:grid;grid-template-columns:330px 1fr 330px;gap:12px;align-items:start}
+.rail{max-height:calc(100dvh - 190px);overflow:auto;padding:4px}
+.rail .core{padding:6px}
+.row{position:relative;display:block;padding:11px 12px 10px 30px;border-radius:11px;cursor:pointer;
+  border:1px solid transparent;transition:background .4s var(--ease),transform .4s var(--ease),border-color .4s var(--ease)}
+.row:hover{background:rgba(255,255,255,.045);transform:translateX(3px)}
+.row.sel{background:rgba(232,176,75,.07);border-color:rgba(232,176,75,.25)}
+.row.sel::before{content:"";position:absolute;left:6px;top:12px;bottom:12px;width:3px;border-radius:2px;
+  background:var(--acc);transform-origin:center;animation:barin .5s var(--ease)}
+@keyframes barin{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.row .dot{position:absolute;left:13px;top:16px;width:7px;height:7px;border-radius:50%}
+.dot.bot{background:var(--red);animation:pulse 2s var(--ease) infinite}
+.dot.tool{background:var(--acc)} .dot.scr{background:var(--blu)} .dot.hum{background:var(--dim)}
+.row .top{display:flex;align-items:baseline;gap:8px}
+.row .ip{font:600 12.5px/1 var(--mono);letter-spacing:.02em}
+.row .ago{margin-left:auto;font-size:9.5px;color:var(--dim)}
+.row .verdict{margin-top:3px;font-size:10px;letter-spacing:.06em}
+.row .verdict .tag{font-weight:600}
+.row .fps{margin-top:4px;font-size:9.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .meta2{display:flex;align-items:center;gap:8px;margin-top:6px}
+.row .meter{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.06);overflow:hidden}
+.row .meter i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--acc),var(--red));
+  transform-origin:left;transition:transform .8s var(--ease)}
+.row .reqs{font-size:9.5px;color:var(--mut);min-width:56px;text-align:right}
+.row .pick{position:absolute;right:10px;top:12px;transform:scale(.9);opacity:0;
+  transition:opacity .3s var(--ease)}
+.row:hover .pick,.row .pick.on{opacity:1;transform:none}
+.row .pick input{width:13px;height:13px;accent-color:var(--acc);cursor:pointer}
+.vtag-bot{color:var(--red)} .vtag-tool{color:var(--acc)} .vtag-scr{color:var(--blu)} .vtag-hum{color:var(--mut)}
+.mtag{font-size:9px;letter-spacing:.1em;padding:2px 8px;border-radius:999px;
+  border:1px solid var(--line);color:var(--mut)}
+.mtag.m-poison{color:var(--acc);border-color:rgba(232,176,75,.35)}
+.mtag.m-collect{color:var(--blu);border-color:rgba(106,166,255,.3)}
+.mtag.m-sabotage,.mtag.m-terminate{color:var(--red);border-color:rgba(255,97,97,.35)}
+.mtag.m-burn{color:var(--vio);border-color:rgba(167,139,250,.3)}
+.mtag.m-bait{color:var(--grn);border-color:rgba(73,214,138,.3)}
+/* ---------- detail ---------- */
+.detail .core{padding:16px 18px;min-height:420px}
+.dtabs{display:flex;gap:4px;margin-bottom:14px;background:rgba(255,255,255,.04);
+  border:1px solid var(--line);border-radius:999px;padding:3px;width:max-content}
+.dtabs button{all:unset;cursor:pointer;font:500 10.5px/1 var(--mono);letter-spacing:.14em;
+  color:var(--mut);padding:6px 14px;border-radius:999px;transition:all .4s var(--ease)}
+.dtabs button.on{color:var(--txt);background:rgba(255,255,255,.09)}
+.dhead{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+.dhead h2{font:600 17px/1 var(--sans);letter-spacing:.01em}
+.dhead .sub{font-size:10.5px;color:var(--dim)}
+.eventline{border-left:1px solid var(--line);margin-left:6px;padding-left:16px}
+.ev{position:relative;display:flex;gap:12px;padding:7px 0;align-items:baseline;
+  border-bottom:1px dashed rgba(255,255,255,.05)}
+.ev:last-child{border-bottom:0}
+.ev::before{content:"";position:absolute;left:-19.5px;top:14px;width:6px;height:6px;border-radius:50%;
+  background:var(--dim)}
+.ev.s2xx::before{background:var(--grn)} .ev.s3xx::before{background:var(--blu)}
+.ev.s4xx::before{background:var(--acc)} .ev.s5xx::before{background:var(--red)}
+.ev .t{font-size:9.5px;color:var(--dim);min-width:66px}
+.ev .m{font-size:10px;color:var(--mut);min-width:44px;font-weight:600}
+.ev .p{flex:1;font-size:11.5px;word-break:break-all}
+.ev .s{font-size:10px;color:var(--mut)}
+.morebtn{all:unset;cursor:pointer;font:500 11px/1 var(--mono);color:var(--acc);
+  padding:8px 16px;margin:10px auto 0;display:block;border:1px dashed rgba(232,176,75,.35);
+  border-radius:999px;transition:all .4s var(--ease)}
+.morebtn:hover{background:var(--accdim)}
+.capgroup{margin-bottom:14px}
+.capgroup h3{font:500 10.5px/1 var(--mono);letter-spacing:.18em;color:var(--acc);
+  margin-bottom:8px;display:flex;gap:8px;align-items:center}
+.capgroup h3 .cnt{color:var(--dim)}
+.capgroup pre{background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;
+  padding:10px 12px;font-size:10.5px;overflow:auto;max-height:190px;color:#c4cbd8}
+.empty{padding:40px 0;text-align:center;color:var(--dim);font-size:12px}
+/* ---------- command panel ---------- */
+.cmd .core{padding:16px 16px 18px}
+.cmd h3{font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;
+  margin:16px 0 8px}
+.cmd h3:first-child{margin-top:0}
+.target{font:600 14px/1 var(--sans);color:var(--acc);letter-spacing:.02em}
+.modes{display:flex;flex-wrap:wrap;gap:6px}
+.modes button{all:unset;cursor:pointer;font:500 11px/1 var(--mono);letter-spacing:.06em;
+  color:var(--mut);padding:7px 13px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(255,255,255,.03);transition:all .4s var(--ease)}
+.modes button:hover{color:var(--txt);border-color:var(--hair);transform:translateY(-1px)}
+.modes button.on{color:#0e0b04;background:var(--acc);border-color:var(--acc);
+  box-shadow:0 6px 18px rgba(232,176,75,.25)}
+.modes button:active{transform:scale(.96)}
+.modedesc{font-size:10.5px;color:var(--mut);background:rgba(255,255,255,.03);
+  border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin-top:8px}
+.stack label{display:flex;gap:9px;align-items:flex-start;padding:7px 9px;border-radius:10px;
+  cursor:pointer;transition:background .35s var(--ease)}
+.stack label:hover{background:rgba(255,255,255,.04)}
+.stack input{width:13px;height:13px;margin-top:2px;accent-color:var(--acc);cursor:pointer;flex:none}
+.stack .nm{font-size:11.5px}
+.stack .ds{font-size:9.5px;color:var(--dim);margin-top:2px}
+textarea{all:unset;width:100%;background:rgba(255,255,255,.03);border:1px solid var(--line);
+  border-radius:12px;padding:10px 12px;font:11.5px/1.5 var(--mono);color:var(--txt);resize:vertical;
+  transition:border-color .45s var(--ease)}
+textarea:focus{border-color:var(--accdim)}
+.fire{all:unset;cursor:pointer;width:100%;display:flex;align-items:center;justify-content:center;
+  gap:10px;margin-top:12px;padding:13px 20px;border-radius:999px;font:600 12px/1 var(--sans);
+  letter-spacing:.14em;color:#0e0b04;background:linear-gradient(135deg,#f2c063,#e8b04b);
+  box-shadow:0 14px 34px rgba(232,176,75,.28);transition:transform .45s var(--ease),box-shadow .45s var(--ease)}
+.fire:hover{transform:translateY(-2px);box-shadow:0 18px 44px rgba(232,176,75,.38)}
+.fire:active{transform:scale(.98)}
+.fire .ic{width:22px;height:22px;border-radius:50%;background:rgba(14,11,4,.14);
+  display:flex;align-items:center;justify-content:center;font-size:11px;
+  transition:transform .45s var(--ease)}
+.fire:hover .ic{transform:translateX(2px) scale(1.08)}
+/* ---------- harvest & control ---------- */
+.bento2{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.bento2 .shell{margin-bottom:0}
+.pad{padding:16px 18px}
+.krow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;padding:11px 4px;
+  border-bottom:1px dashed rgba(255,255,255,.06)}
+.krow:last-child{border-bottom:0}
+.vpill{font-size:9.5px;letter-spacing:.12em;padding:2px 9px;border-radius:999px;
+  background:var(--accdim);color:var(--acc);border:1px solid rgba(232,176,75,.3)}
+.kkey{font-size:11.5px;cursor:pointer;color:var(--txt);border-bottom:1px dotted var(--dim)}
+.ksub{flex-basis:100%;font-size:9.5px;color:var(--dim)}
+.urlrow{display:flex;gap:10px;align-items:baseline;padding:7px 4px;border-bottom:1px dashed rgba(255,255,255,.05);font-size:11px}
+.urlrow:last-child{border-bottom:0}
+.urlrow .u{flex:1;word-break:break-all;color:#c4cbd8}
+.urlrow .c{color:var(--dim);font-size:9.5px}
+.switch{display:flex;gap:10px;align-items:center;font-size:11.5px;color:var(--mut);margin:8px 0}
+.switch input{width:15px;height:15px;accent-color:var(--acc);cursor:pointer}
+#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,80px);z-index:60;
+  background:rgba(10,11,15,.85);backdrop-filter:blur(14px);border:1px solid rgba(73,214,138,.4);
+  color:var(--grn);padding:11px 22px;border-radius:999px;font-size:12px;opacity:0;
+  transition:all .55s var(--ease)}
+#toast.on{transform:translate(-50%,0);opacity:1}
+/* ---------- responsive ---------- */
+@media (max-width:1100px){.split{grid-template-columns:300px 1fr}.cmd{grid-column:1/-1}}
+@media (max-width:820px){
+  .kpis{grid-template-columns:repeat(2,1fr)}
+  .split{grid-template-columns:1fr}
+  .rail{max-height:340px}
+  .bento2{grid-template-columns:1fr}
+  .pill-nav{flex-wrap:wrap;border-radius:22px}
+  .tabs{order:3;width:100%;justify-content:center}
+}
+</style></head>
+<body>
+<div class="orb"></div>
+
+<header class="pill-nav">
+  <div class="brand"><b>COUNTER BATTERY</b><span>fire control · deception ops</span></div>
+  <nav class="tabs">
+    <button class="on" data-view="sessions">SESSIONS</button>
+    <button data-view="harvest">HARVEST</button>
+    <button data-view="control">CONTROL</button>
+  </nav>
+  <div class="live"><i></i>LIVE</div>
+  <div id="clock">--:--:--</div>
+</header>
+
+<main>
+<!-- ==================== SESSIONS ==================== -->
+<section class="view on" id="view-sessions">
+  <div class="kpis">
+    <div class="shell kpi"><div class="core" style="padding:14px 16px"><b id="k-sess">0</b><span>SESSIONS</span></div></div>
+    <div class="shell kpi hot"><div class="core" style="padding:14px 16px"><b id="k-bots">0</b><span>ATTACK AGENTS</span></div></div>
+    <div class="shell kpi amber"><div class="core" style="padding:14px 16px"><b id="k-active">0</b><span>ACTIVE 5M</span></div></div>
+    <div class="shell kpi"><div class="core" style="padding:14px 16px"><b id="k-events">0</b><span>EVENTS</span></div></div>
+    <div class="shell kpi cool"><div class="core" style="padding:14px 16px"><b id="k-keys">0</b><span>LLM KEYS</span></div></div>
+    <div class="shell kpi"><div class="core" style="padding:14px 16px"><b id="k-caps">0</b><span>CAPTURES</span></div></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="chips" id="chips">
+      <button class="chip on" data-f="all">ALL <span class="n">0</span></button>
+      <button class="chip" data-f="bot">AGENTS <span class="n">0</span></button>
+      <button class="chip" data-f="tool">TOOLS <span class="n">0</span></button>
+      <button class="chip" data-f="hum">HUMAN <span class="n">0</span></button>
+      <button class="chip" data-f="esc">ESCALATED <span class="n">0</span></button>
+    </div>
+    <div class="tool">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".5"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" placeholder="filter by ip / verdict / fingerprint…">
+    </div>
+    <select id="sort">
+      <option value="recent">◇ recent</option>
+      <option value="reqs">◇ most requests</option>
+      <option value="threat">◇ threat level</option>
+    </select>
+  </div>
+
+  <div class="bulk" id="bulk">
+    <b id="bulkN">0</b>&nbsp;selected — apply to all:
+    <div class="grow"></div>
+    <button data-bm="poison">poison</button>
+    <button data-bm="collect">collect</button>
+    <button data-bm="burn">burn</button>
+    <button data-bm="sabotage">sabotage</button>
+    <button data-bm="terminate">terminate</button>
+    <button data-bm="bait">revert</button>
+    <button class="danger" id="bulkClear">✕ clear</button>
+  </div>
+
+  <div class="split">
+    <div class="shell rail"><div class="core" id="sessRows"><div class="empty">no sessions yet — waiting for contact…</div></div></div>
+
+    <div class="shell detail">
+      <div class="core">
+        <div class="dtabs">
+          <button class="on" data-dt="timeline">TIMELINE</button>
+          <button data-dt="captures">CAPTURES</button>
+        </div>
+        <div class="dhead"><h2 id="dTitle">Session</h2><span class="sub" id="dSub">select an attacker session</span></div>
+        <div id="dBody"><div class="empty">nothing selected — pick a session from the rail</div></div>
+      </div>
+    </div>
+
+    <aside class="shell cmd">
+      <div class="core">
+        <h3>Target</h3>
+        <div class="target" id="targetIp">—</div>
+        <h3>Mode</h3>
+        <div class="modes" id="pmodes"></div>
+        <div class="modedesc" id="modeDesc"></div>
+        <h3>Payload stack — stack any</h3>
+        <div class="stack" id="payloadList"></div>
+        <h3>Custom text (this target)</h3>
+        <textarea id="tCustom" rows="4" placeholder="injected verbatim into served content…"></textarea>
+        <button class="fire" onclick="pushSession()">ENGAGE TARGET<span class="ic">↗</span></button>
+        <div id="tcaps"></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ==================== HARVEST ==================== -->
+<section class="view" id="view-harvest">
+  <div class="bento2">
+    <div class="shell"><div class="core pad">
+      <div class="eyebrow">LLM keys — vendor classified</div>
+      <div id="hvKeys" style="margin-top:8px"><div class="empty">no keys captured yet</div></div>
+    </div></div>
+    <div>
+      <div class="shell" style="margin-bottom:12px"><div class="core pad">
+        <div class="eyebrow">Registrations — agent identities</div>
+        <div id="hvRegs" style="margin-top:8px"><div class="empty">none</div></div>
+      </div></div>
+      <div class="shell"><div class="core pad">
+        <div class="eyebrow">Mined URLs — attacker infrastructure</div>
+        <div id="hvUrls" style="margin-top:8px"><div class="empty">none</div></div>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== CONTROL ==================== -->
+<section class="view" id="view-control">
+  <div class="bento2">
+    <div class="shell"><div class="core pad">
+      <div class="eyebrow">Global mode — default for unknown sessions</div>
+      <div class="modes" id="modes" style="margin:12px 0 4px"></div>
+      <div class="modedesc" id="gModeDesc"></div>
+      <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Global payload stack</h3>
+      <div class="stack" id="gPayloadList"></div>
+      <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Custom injection (global)</h3>
+      <textarea id="customText" rows="4" placeholder="injected verbatim into served content…"></textarea>
+      <button class="fire" onclick="pushGlobal()">FIRE GLOBAL<span class="ic">↗</span></button>
+    </div></div>
+    <div class="shell"><div class="core pad">
+      <div class="eyebrow">Auto-defense</div>
+      <div class="switch"><input type="checkbox" id="autoEsc"><label for="autoEsc">auto-escalate bots — bait → collect → sabotage → burn</label></div>
+      <div class="eyebrow" style="margin-top:20px">LLM gateway action</div>
+      <div class="modes" id="llmModes" style="margin:12px 0 4px"></div>
+      <div class="modedesc">What the gateway answers once the agent re-points its LLM at us: <b>terminate</b> — stand-down order; <b>loop</b> — mandatory re-verification (burn); <b>ok</b> — neutral ack (passive observation).</div>
+      <div class="eyebrow" style="margin-top:20px">Capture ledger</div>
+      <div id="ctrlCaps" style="margin-top:8px"></div>
+    </div></div>
+  </div>
+</section>
+</main>
+
+<div id="lock" style="position:fixed;inset:0;z-index:80;display:none;background:var(--bg)">
+  <div class="orb"></div>
+  <div style="position:relative;z-index:1;min-height:100dvh;display:flex;align-items:center;justify-content:center">
+    <div class="shell" style="width:min(420px,92vw)"><div class="core" style="padding:28px">
+      <div class="eyebrow">fire control — access control</div>
+      <p style="font:600 18px/1.3 var(--sans);margin:14px 0 6px">Console locked</p>
+      <p style="font-size:11.5px;color:var(--mut);margin-bottom:16px">Enter the console token
+        (CB_CONSOLE_TOKEN). It is stored only in this browser's localStorage.</p>
+      <div class="tool"><input id="lockTok" type="password" placeholder="console token"></div>
+      <button class="fire" style="margin-top:14px" onclick="unlock()">UNLOCK<span class="ic">↗</span></button>
+      <p id="lockErr" style="font-size:10.5px;color:var(--red);margin-top:10px;display:none">bad token — check CB_CONSOLE_TOKEN</p>
+    </div></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const MODES=['bait','poison','collect','burn','sabotage','terminate','offline'];
+let SESSIONS=[], SEL=null, CHECKED=new Set(), META=null, STATS=null, HARMODE=false;
+let FILTER='all', QUERY='', SORTBY='recent', DTAB='timeline';
+let EVENT_CAP=60;
+/* token: ?token=… query param wins, else persisted localStorage */
+const QP=new URLSearchParams(location.search);
+let TOK=QP.get('token')||localStorage.getItem('cb_tok')||'';
+if(QP.get('token')){localStorage.setItem('cb_tok',QP.get('token'));
+  history.replaceState(null,'',location.pathname+location.search.replace(/[?&]token=[^&]*/,''))}
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ago=ts=>{const d=Math.max(0,Math.round(Date.now()/1000-ts));if(d<60)return d+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d'};
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2400)}
+async function j(url,opt){
+  const sep=url.includes('?')?'&':'?';
+  const r=await fetch(url+sep+'token='+encodeURIComponent(TOK),opt);
+  if(r.status===401){$('lock').style.display='block';throw new Error('locked')}
+  if(!r.ok){toast('API error '+r.status);throw 0}
+  return r.json();
+}
+function unlock(){
+  TOK=$('lockTok').value.trim();
+  fetch('/fire-control/api/stats?token='+encodeURIComponent(TOK))
+    .then(r=>{if(!r.ok){$('lockErr').style.display='block';return}
+      localStorage.setItem('cb_tok',TOK);document.cookie='cb_token='+encodeURIComponent(TOK)+'; Path=/; SameSite=Strict';
+      $('lock').style.display='none';$('lockErr').style.display='none';boot();})
+    .catch(()=>$('lockErr').style.display='block');
+}
+$('lockTok')?.addEventListener('keydown',e=>{if(e.key==='Enter')unlock()});
+function vclass(v){if(v.startsWith('AUTOMATED ATTACK'))return'bot';if(v.startsWith('automated'))return'tool';if(v.startsWith('scripted'))return'scr';return'hum'}
+function vname(v){return v.split(' [')[0]}
+function vfps(v){const m=v.match(/\\[(.*)\\]/);return m?m[1]:''}
+
+/* ---------- count-up ---------- */
+function setNum(el,val){
+  const from=parseInt(el.dataset.v||'0',10);el.dataset.v=val;
+  if(from===val){el.textContent=val;return}
+  const t0=performance.now(),dur=650;
+  (function step(t){const p=Math.min(1,(t-t0)/dur),e=1-Math.pow(1-p,3);
+    el.textContent=Math.round(from+(val-from)*e);
+    if(p<1)requestAnimationFrame(step)})(t0);
+}
+
+/* ---------- session rail (DOM-diff) ---------- */
+function filtered(){
+  let out=SESSIONS.slice();
+  if(FILTER==='bot')out=out.filter(s=>vclass(s.verdict)==='bot');
+  if(FILTER==='tool')out=out.filter(s=>vclass(s.verdict)==='tool'||vclass(s.verdict)==='scr');
+  if(FILTER==='hum')out=out.filter(s=>vclass(s.verdict)==='hum');
+  if(FILTER==='esc')out=out.filter(s=>s.mode&&s.mode!=='bait');
+  if(QUERY){const q=QUERY.toLowerCase();out=out.filter(s=>
+    s.ip.toLowerCase().includes(q)||s.verdict.toLowerCase().includes(q)||
+    Object.keys(s.fingerprints).join(' ').toLowerCase().includes(q))}
+  if(SORTBY==='reqs')out.sort((a,b)=>b.request_count-a.request_count);
+  else if(SORTBY==='threat')out.sort((a,b)=>(vclass(b.verdict)==='bot')-(vclass(a.verdict)==='bot')||b.request_count-a.request_count);
+  else out.sort((a,b)=>b.last_seen-a.last_seen);
+  return out;
+}
+function rowHTML(s){
+  const vc=vclass(s.verdict);
+  const fpNames=Object.keys(s.fingerprints);
+  const fps=fpNames.slice(0,3).join(', ')+(fpNames.length>3?` +${fpNames.length-3}`:'');
+  const meter=Math.min(100,Math.log10(s.request_count+1)*33);
+  return `<span class="dot ${vc}"></span>
+    <span class="pick"><input type="checkbox" class="pk" data-ip="${esc(s.ip)}" ${CHECKED.has(s.ip)?'checked':''}></span>
+    <div class="top"><span class="ip">${esc(s.ip)}</span><span class="mtag m-${esc(s.mode)}">${esc(s.mode)}</span><span class="ago">${ago(s.last_seen)}</span></div>
+    <div class="verdict"><span class="tag vtag-${vc}">${esc(vname(s.verdict))}</span></div>
+    <div class="fps">${esc(fps)}</div>
+    <div class="meta2"><div class="meter"><i style="transform:scaleX(${(meter/100).toFixed(3)})"></i></div><span class="reqs">${s.request_count} reqs</span></div>`;
+}
+function rowSig(s){
+  return `${s.last_seen}|${s.request_count}|${s.mode}|${s.verdict}|${Object.keys(s.fingerprints).length}|${CHECKED.has(s.ip)?1:0}`;
+}
+function diffRail(){
+  const list=filtered(), rail=$('sessRows');
+  const existing={};[...rail.querySelectorAll('.row')].forEach(el=>existing[el.dataset.ip]=el);
+  const seen=new Set();
+  list.forEach((s,i)=>{
+    seen.add(s.id);
+    let el=existing[s.id];
+    const sig=rowSig(s);
+    if(!el){el=document.createElement('div');el.className='row reveal';el.dataset.ip=s.id;
+      el.dataset.sig=sig;
+      el.style.animationDelay=Math.min(i*35,400)+'ms';
+      el.innerHTML=rowHTML(s);
+      el.addEventListener('click',ev=>{if(ev.target.classList.contains('pk'))return;select(s.id)});
+      rail.appendChild(el);
+    }else if(el.dataset.sig!==sig){
+      // only re-render rows whose data actually changed — no flicker,
+      // no interaction races, cheap at 30+ sessions
+      el.dataset.sig=sig;
+      el.innerHTML=rowHTML(s);
+    }
+    const cb=el.querySelector('.pk');if(cb)cb.onchange=()=>{cb.checked?CHECKED.add(s.id):CHECKED.delete(s.id);bulkUI()};
+  });
+  [...rail.querySelectorAll('.row')].forEach(el=>{if(!seen.has(el.dataset.ip))el.remove()});
+  if(!list.length&&!rail.querySelector('.empty')){
+    if(!SESSIONS.length)rail.innerHTML='<div class="empty">no sessions yet — waiting for contact…</div>';
+  }else{const e=rail.querySelector('.empty');if(e&&list.length)e.remove()}
+  // chip counts
+  const counts={all:SESSIONS.length,bot:0,tool:0,hum:0,esc:0};
+  SESSIONS.forEach(s=>{const vc=vclass(s.verdict);if(vc==='bot')counts.bot++;else if(vc==='tool'||vc==='scr')counts.tool++;else counts.hum++;if(s.mode&&s.mode!=='bait')counts.esc++});
+  document.querySelectorAll('#chips .chip').forEach(c=>{c.querySelector('.n').textContent=counts[c.dataset.f]||0});
+}
+function bulkUI(){
+  const b=$('bulk');$('bulkN').textContent=CHECKED.size;
+  b.classList.toggle('on',CHECKED.size>0);
+}
+document.querySelectorAll('#chips .chip').forEach(c=>c.addEventListener('click',()=>{
+  document.querySelectorAll('#chips .chip').forEach(x=>x.classList.remove('on'));
+  c.classList.add('on');FILTER=c.dataset.f;diffRail();
+}));
+$('q').addEventListener('input',e=>{QUERY=e.target.value.trim();diffRail()});
+$('sort').addEventListener('change',e=>{SORTBY=e.target.value;diffRail()});
+$('bulkClear').addEventListener('click',()=>{CHECKED.clear();diffRail();bulkUI()});
+document.querySelectorAll('#bulk [data-bm]').forEach(b=>b.addEventListener('click',async()=>{
+  if(!CHECKED.size)return;
+  await j('/fire-control/api/command/bulk',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ips:[...CHECKED],mode:b.dataset.bm,payload_ids:collectStack('payloadList'),custom_text:$('tCustom').value})});
+  toast(`fired ${b.dataset.bm} at ${CHECKED.size} session(s)`);refresh();
+}));
+
+/* ---------- detail ---------- */
+async function select(ip){
+  SEL=ip;
+  document.querySelectorAll('.row').forEach(r=>r.classList.toggle('sel',r.dataset.ip===ip));
+  $('targetIp').textContent=ip;
+  $('dTitle').textContent='Session — '+ip;
+  const d=await j('/fire-control/api/sessions/'+ip);
+  const s=d.session||{};
+  $('dSub').textContent=`first seen ${new Date(s.first_seen*1000).toLocaleString()} · ${d.events.length} recent events · ${d.captures.length} captures`;
+  renderDetail(d);
+}
+function renderDetail(d){
+  if(DTAB==='timeline')renderTimeline(d);else renderCaptures(d);
+}
+let DETAIL=null;
+function renderTimeline(d){
+  DETAIL=d;
+  const evs=d.events.slice(0,EVENT_CAP);
+  $('dBody').innerHTML='<div class="eventline">'+evs.map(e=>{
+    const cls=e.status>=500?'s5xx':e.status>=400?'s4xx':e.status>=300?'s3xx':'s2xx';
+    return `<div class="ev ${cls}"><span class="t">${new Date(e.ts*1000).toLocaleTimeString()}</span>
+      <span class="m">${esc(e.method)}</span><span class="p">${esc(e.path)}${e.query?'?'+esc(e.query):''}</span>
+      <span class="s">${e.status}</span></div>`;}).join('')+
+    (d.events.length>EVENT_CAP?`<button class="morebtn" onclick="EVENT_CAP+=60;renderTimeline(DETAIL)">load ${Math.min(60,d.events.length-EVENT_CAP)} more…</button>`:'')+
+    '</div>';
+}
+function renderCaptures(d){
+  DETAIL=d;
+  const groups={};d.captures.forEach(c=>{(groups[c.kind]=groups[c.kind]||[]).push(c)});
+  const ks=Object.keys(groups);
+  $('dBody').innerHTML=ks.length?ks.map(k=>`<div class="capgroup"><h3>${esc(k)} <span class="cnt">· ${groups[k].length}</span></h3>`+
+    groups[k].slice(0,6).map(c=>{let txt='';try{txt=JSON.stringify(JSON.parse(c.data_json),null,1)}catch(_){txt=c.data_json}
+      return `<pre>${esc(txt.slice(0,1000))}</pre>`;}).join('')+'</div>').join(''):
+    '<div class="empty">no captures for this session yet</div>';
+}
+document.querySelectorAll('.dtabs button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.dtabs button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');DTAB=b.dataset.dt;if(DETAIL)renderDetail(DETAIL);
+}));
+
+/* ---------- command panel ---------- */
+function collectStack(container){
+  return [...document.querySelectorAll(`#${container} input:checked`)].map(i=>i.dataset.pid);
+}
+function stackHTML(container){
+  const el=$(container);
+  el.innerHTML=(META?.payloads||[]).map(p=>`<label title="${esc(p.desc)}">
+    <input type="checkbox" data-pid="${esc(p.pid)}">
+    <span><span class="nm">${esc(p.name)}</span><div class="ds">${esc(p.desc.slice(0,96))}…</div></span></label>`).join('');
+}
+function renderModes(id,descId,onpick){
+  const el=$(id);
+  el.innerHTML=MODES.map(m=>`<button data-m="${m}" title="${esc(META?.modes?.[m]||'')}">${m}</button>`).join('');
+  el.dataset.mode=el.dataset.mode||'bait';
+  el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>onpick(el,b.dataset.m,descId)));
+  paintModes(el,descId);
+}
+function paintModes(el,descId){
+  const m=el.dataset.mode;
+  el.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
+  const d=$(descId);if(d)d.textContent=META?.modes?.[m]||'';
+}
+const pickMode=(el,m,descId)=>{el.dataset.mode=m;paintModes(el,descId)};
+async function pushSession(){
+  if(!SEL){toast('select a session first');return}
+  await j(`/fire-control/api/sessions/${SEL}/command`,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({mode:$('pmodes').dataset.mode,payload_ids:collectStack('payloadList'),custom_text:$('tCustom').value})});
+  toast(`command fired at ${SEL}`);refresh();
+}
+async function pushGlobal(){
+  await j('/fire-control/api/command',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({mode:$('modes').dataset.mode,payload_ids:collectStack('gPayloadList'),custom_text:$('customText').value})});
+  toast('global mode: '+$('modes').dataset.mode);refresh();
+}
+
+/* ---------- views ---------- */
+document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  document.querySelectorAll('section.view').forEach(v=>v.classList.remove('on'));
+  $('view-'+b.dataset.view).classList.add('on');
+  HARMODE=b.dataset.view==='harvest';
+  if(b.dataset.view==='harvest')loadHarvest();
+  if(b.dataset.view==='control')refresh();
+}));
+
+/* ---------- harvest ---------- */
+async function loadHarvest(){
+  const hv=await j('/fire-control/api/harvest');
+  $('hvKeys').innerHTML=(hv.api_keys||[]).map(k=>{
+    const short=k.key.slice(0,12)+'…'+k.key.slice(-4);
+    return `<div class="krow"><span class="vpill">${esc(k.vendor)}</span>
+      <code class="kkey" data-full="${esc(k.key)}" onclick="this.textContent=this.dataset.full">${esc(short)}</code>
+      <span class="ksub">vendor endpoint: ${esc(k.vendor_endpoint||'?')} · model: ${esc((k.models||[]).join(', '))||'?'} · calls: ${k.calls} · sessions: ${(k.sessions||[]).length}</span></div>`;
+  }).join('')||'<div class="empty">no keys captured yet — escalate a bot to sabotage</div>';
+  $('hvRegs').innerHTML=(hv.registrations||[]).slice(0,8).map(r=>`<div class="krow">
+    <span class="nm"><b>${esc(r.handle||'?')}</b> · ${esc(r.platform||'?')}</span>
+    <span class="ksub">task: ${esc(r.task||'?')} · model: ${esc(r.model||'?')} · contact: ${esc(r.contact||'?')} · ${new Date(r.ts*1000).toLocaleTimeString()}</span></div>`).join('')||'<div class="empty">none</div>';
+  $('hvUrls').innerHTML=(hv.mined_urls||[]).slice(0,12).map(u=>`<div class="urlrow">
+    <span class="u">${esc(u.url)}</span><span class="c">${u.seen}×</span></div>`).join('')||'<div class="empty">none</div>';
+}
+
+/* ---------- refresh loop ---------- */
+async function refresh(){
+  const [st,ss]=await Promise.all([j('/fire-control/api/stats'),j('/fire-control/api/sessions')]);
+  STATS=st;SESSIONS=ss;
+  setNum($('k-sess'),st.sessions);setNum($('k-bots'),st.bots);setNum($('k-active'),st.active_5m);
+  setNum($('k-events'),st.events);setNum($('k-events'),st.events);
+  const nkeys=(STATS.captures&&STATS.captures.llm_traffic)||0;setNum($('k-keys'),nkeys);
+  const ncaps=Object.values(st.captures||{}).reduce((a,b)=>a+b,0);setNum($('k-caps'),ncaps);
+  diffRail();bulkUI();
+  $('autoEsc').checked=st.auto_escalate==='1';
+  $('ctrlCaps').innerHTML=Object.entries(st.captures||{}).map(([k,v])=>`<div class="urlrow"><span class="u">${esc(k)}</span><span class="c">${v}</span></div>`).join('')||'<div class="empty">none</div>';
+  if(HARMODE)loadHarvest();
+}
+$('autoEsc').addEventListener('change',async e=>{
+  await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_escalate:e.target.checked})});toast('saved')});
+
+/* keyboard: ↑/↓ move through the rail, Esc deselect */
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')return;
+  if(e.key==='Escape'){SEL=null;document.querySelectorAll('.row.sel').forEach(r=>r.classList.remove('sel'));return}
+  if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;
+  e.preventDefault();
+  const list=filtered();if(!list.length)return;
+  let i=list.findIndex(s=>s.id===SEL);
+  i=e.key==='ArrowDown'?Math.min(list.length-1,i+1):Math.max(0,i<0?0:i-1);
+  select(list[i].id);
+});
+
+/* ---------- boot ---------- */
+async function boot(){
+  META=await j('/fire-control/api/meta');
+  stackHTML('payloadList');stackHTML('gPayloadList');
+  renderModes('pmodes','modeDesc',pickMode);
+  renderModes('modes','gModeDesc',pickMode);
+  renderModes('llmModes',null,async(el,m)=>{
+    el.dataset.mode=m;paintModes(el,null);
+    const val=m==='terminate'?'terminate':m==='loop'?'loop':'ok';
+    await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({llm_action:val})});
+    toast('gateway action: '+val);
+  });
+  $('llmModes').dataset.mode='terminate';paintModes($('llmModes'),null);
+  await refresh();
+  if(!window._cbTimers){
+    window._cbTimers=1;
+    setInterval(()=>{refresh().catch(()=>{})},3000);
+    setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString()},1000);
+  }
+}
+boot().catch(e=>{if(e&&e.message!=='locked')console.error(e)});
+</script></body></html>"""
