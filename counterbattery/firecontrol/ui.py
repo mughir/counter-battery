@@ -318,6 +318,7 @@ textarea:focus{border-color:var(--accdim)}
         <div class="dtabs">
           <button class="on" data-dt="timeline">TIMELINE</button>
           <button data-dt="captures">CAPTURES</button>
+          <button data-dt="attacker">ATTACKER INFRA</button>
         </div>
         <div class="dhead"><h2 id="dTitle">Session</h2><span class="sub" id="dSub">select an attacker session</span></div>
         <div id="dBody"><div class="empty">nothing selected — pick a session from the rail</div></div>
@@ -540,7 +541,9 @@ async function select(ip){
   renderDetail(d);
 }
 function renderDetail(d){
-  if(DTAB==='timeline')renderTimeline(d);else renderCaptures(d);
+  if(DTAB==='timeline')renderTimeline(d);
+  else if(DTAB==='attacker')loadAttacker();
+  else renderCaptures(d);
 }
 let DETAIL=null;
 function renderTimeline(d){
@@ -567,6 +570,62 @@ document.querySelectorAll('.dtabs button').forEach(b=>b.addEventListener('click'
   document.querySelectorAll('.dtabs button').forEach(x=>x.classList.remove('on'));
   b.classList.add('on');DTAB=b.dataset.dt;if(DETAIL)renderDetail(DETAIL);
 }));
+
+/* ---------- attacker infrastructure intel ---------- */
+let INTEL=null;
+async function loadAttacker(){
+  if(!SEL)return;
+  $('dBody').innerHTML='<div class="empty">resolving attacker infrastructure…</div>';
+  try{INTEL=await j('/fire-control/api/ipintel/'+encodeURIComponent(SEL));}
+  catch(e){return}
+  renderAttacker();
+}
+function renderAttacker(){
+  if(!INTEL)return;
+  const g=INTEL.geo||{};
+  const flags=[g.hosting?'HOSTING/VPS':null,g.proxy?'PROXY/VPN':null,g.mobile?'MOBILE':null,g.country?null:null].filter(Boolean);
+  const fw=INTEL.forwarded||[];
+  const ports=INTEL.ports;
+  $('dBody').innerHTML=`
+  <div class="capgroup"><h3>CONNECTING IP <span class="cnt">· as seen on the socket</span></h3>
+    <div style="font:600 18px/1 var(--mono);color:var(--acc);margin:6px 0 10px">${esc(INTEL.ip)}</div>
+    <div class="urlrow"><span class="u">reverse DNS</span><span class="c">${esc(INTEL.rdns||'—')}</span></div>
+    <div class="urlrow"><span class="u">geo</span><span class="c">${esc([g.city,g.regionName,g.country].filter(Boolean).join(', ')||'—')}</span></div>
+    <div class="urlrow"><span class="u">ISP / org</span><span class="c">${esc(g.isp||g.org||'—')}</span></div>
+    <div class="urlrow"><span class="u">AS</span><span class="c">${esc(g.as||'—')}</span></div>
+    <div style="margin-top:8px">${flags.map(f=>`<span class="vpill">${esc(f)}</span>`).join(' ')}
+      <span class="small" style="color:var(--dim)">updated ${INTEL.updated?new Date(INTEL.updated*1000).toLocaleTimeString():'—'}</span></div>
+  </div>
+  <div class="capgroup"><h3>REAL-IP CANDIDATES <span class="cnt">· leaked in forwarded headers</span></h3>
+    ${fw.length?fw.map(f=>`<div class="urlrow"><span class="u"><span class="pill">${esc(f.header)}</span> <code>${esc(f.value)}</code></span><span class="c">${f.count}× · ${esc(f.paths.slice(0,3).join(', '))}</span></div>`).join('')
+      :'<div class="empty">no forwarded headers captured — attacker connects directly</div>'}
+  </div>
+  <div class="capgroup"><h3>ACTIVE PROBE <span class="cnt">· curated agent-infrastructure sweep</span></h3>
+    <div style="display:flex;gap:10px;align-items:center;margin:8px 0">
+      <button class="fire" style="width:auto;margin:0;padding:10px 18px" onclick="probeAttacker()">PROBE ATTACKER IP<span class="ic">↗</span></button>
+      <span class="small" style="color:var(--dim)">TCP sweep + HTTP fingerprints on ${INTEL.ip}</span>
+    </div>
+    <div id="probeOut">${ports?renderPorts(ports):'<div class="empty">not probed yet — press the button</div>'}</div>
+  </div>`;
+}
+function renderPorts(ports){
+  if(!ports.length)return '<div class="empty">no curated ports open</div>';
+  return '<table style="width:100%;font-size:11px"><thead><tr><th style="text-align:left;color:var(--dim)">PORT</th><th style="text-align:left;color:var(--dim)">STATE</th><th style="text-align:left;color:var(--dim)">FINGERPRINT</th></tr></thead><tbody>'+
+    ports.map(p=>{
+      const h=p.http||{};const hkeys=Object.keys(h);
+      let fp=p.hint?`<span class="vpill">${esc(p.hint)}</span>`:'';
+      if(!fp&&hkeys.length){fp=hkeys.map(k=>`<span class="small">${esc(k)} → ${h[k].status}${h[k].server?' · '+esc(h[k].server):''}</span>`).join('<br>')}
+      return `<tr><td style="padding:6px 8px;border-bottom:1px solid var(--line)"><b>${p.port}</b></td><td style="padding:6px 8px;border-bottom:1px solid var(--line);color:var(--grn)">open</td><td style="padding:6px 8px;border-bottom:1px solid var(--line)">${fp||'<span class="small">tcp open</span>'}</td></tr>`;
+    }).join('')+'</tbody></table>';
+}
+async function probeAttacker(){
+  if(!SEL)return;
+  document.querySelector('#probeOut').innerHTML='<div class="empty">sweeping…</div>';
+  try{
+    INTEL=await j('/fire-control/api/ipintel/'+encodeURIComponent(SEL)+'/probe',{method:'POST'});
+    renderAttacker();toast('probe complete');
+  }catch(e){/* toast shown by j() */}
+}
 
 /* ---------- command panel ---------- */
 function collectStack(container){

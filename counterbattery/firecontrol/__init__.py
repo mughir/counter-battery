@@ -345,6 +345,24 @@ def events(request: Request, sid: str = "", limit: int = 100, token: str | None 
     return JSONResponse(rows)
 
 
+@router.get("/fire-control/api/ipintel/{ip}")
+def ip_intel(ip: str, request: Request, token: str | None = None):
+    """Attacker-infrastructure intel: rDNS, geo/ASN, real-IP candidates from
+    forwarded headers, and any active-probe results."""
+    _guard(request, token)
+    from .. import ipintel
+    return JSONResponse(ipintel.get_intel(ip))
+
+
+@router.post("/fire-control/api/ipintel/{ip}/probe")
+def ip_probe(ip: str, request: Request, token: str | None = None):
+    """Defender-triggered sweep of the attacker's IP: curated port list
+    (coordination consoles, proxies, data stores) + HTTP fingerprint grabs."""
+    _guard(request, token)
+    from .. import ipintel
+    return JSONResponse(ipintel.probe(ip))
+
+
 # --------------------------------------------------------------------------- UI
 
 @router.get("/fire-control", response_class=HTMLResponse)

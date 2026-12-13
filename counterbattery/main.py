@@ -69,6 +69,8 @@ async def sensor_middleware(request: Request, call_next):
     body = body_bytes.decode("utf-8", "replace")[:20000]
 
     sess = db.touch_session(ip)
+    from . import ipintel
+    ipintel.ensure_enriched(ip)
     hits = fingerprint.classify(ua, headers, request.method, path, query, body)
     hits += fingerprint.behavior.observe(ip, path, request.method)
     for h in hits:

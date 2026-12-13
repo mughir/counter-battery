@@ -71,6 +71,14 @@ CREATE TABLE IF NOT EXISTS kv (
     k TEXT PRIMARY KEY,
     v TEXT
 );
+
+CREATE TABLE IF NOT EXISTS ipintel (
+    ip TEXT PRIMARY KEY,
+    rdns TEXT,
+    geo_json TEXT,
+    ports_json TEXT,
+    updated REAL
+);
 """
 
 

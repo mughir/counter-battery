@@ -1,0 +1,241 @@
+"""Attacker-infrastructure intelligence.
+
+Three layers, from passive to active:
+
+1. AUTO ENRICHMENT (on first contact, background thread)
+   - reverse DNS via the local resolver
+   - geo / ASN / org / hosting-VPN-proxy flags via ip-api.com (free, no key,
+     cached 7 days per IP; disable with CB_IPINTEL_EXTERNAL=0)
+   - public IPs only — RFC1918/loopback get local notes instead
+
+2. REAL-IP CANDIDATES (passive, from captured traffic)
+   Attacker proxy chains and their own tooling often leak origin addresses in
+   forwarded headers. All values seen in `X-Forwarded-For` / `X-Real-IP` /
+   `Forwarded` / `True-Client-IP` / `X-Client-IP` / `CF-Connecting-IP` are
+   extracted from the session's event log with occurrence counts and the
+   paths they appeared on. (Note: DAST engines also *fuzz* X-Forwarded-For —
+   candidates are leads, not verdicts.)
+
+3. ACTIVE PROBE (defender-triggered from the console)
+   TCP-connect sweep of the attacker's IP over a curated port list focused
+   on agent infrastructure (coordination console :8787, recording proxy,
+   DAST daemon ports, Docker API :2375, Postgres, Redis, …) plus HTTP
+   fingerprint grabs on open web-ish ports: /api/health (agent-platform
+   health pattern), / (title + Server header). Results land in the intel
+   row and the capture ledger.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from . import config, db
+
+_inflight: set[str] = set()
+_ilock = threading.Lock()
+
+# Curated attacker-infrastructure port list (coordination consoles, proxies,
+# data stores, agent daemons) — NOT a full port scan.
+AGENT_PORTS: list[int] = [
+    22, 80, 443, 2375, 2376, 3000, 3306, 5000, 5432, 6379,
+    8000, 8080, 8081, 8090, 8443, 8787, 8788, 8888, 9090,
+    9200, 27017, 55553,
+]
+_HTTP_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8081, 8090, 8443, 8787, 8788, 8888, 9090}
+
+FORWARDED_HEADERS = (
+    "x-forwarded-for", "x-real-ip", "forwarded", "true-client-ip",
+    "x-client-ip", "cf-connecting-ip", "via",
+)
+
+
+def is_private(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_private or ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return True
+
+
+def _rdns(ip: str) -> str | None:
+    try:
+        return socket.gethostbyaddr(ip)[0]
+    except Exception:
+        return None
+
+
+def _geo(ip: str) -> dict | None:
+    """ip-api.com lookup (free tier, no key). Sends the attacker IP to a
+    third party — controlled by CB_IPINTEL_EXTERNAL (default on)."""
+    if not config.IPINTEL_EXTERNAL:
+        return None
+    try:
+        url = (
+            "http://ip-api.com/json/" + ip
+            + "?fields=status,message,country,countryCode,regionName,city,"
+              "isp,org,as,asname,reverse,proxy,hosting,mobile,query"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "cb-intel/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        if data.get("status") != "success":
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def ensure_enriched(ip: str) -> None:
+    """Fire-and-forget background enrichment, once per IP (7-day TTL)."""
+    row = db.one("SELECT updated FROM ipintel WHERE ip=? AND geo_json IS NOT NULL", (ip,))
+    if row and time.time() - row["updated"] < 7 * 86400:
+        return
+    with _ilock:
+        if ip in _inflight:
+            return
+        _inflight.add(ip)
+    threading.Thread(target=_enrich, args=(ip,), daemon=True).start()
+
+
+def _enrich(ip: str) -> None:
+    try:
+        row = db.one("SELECT * FROM ipintel WHERE ip=?", (ip,))
+        geo = _geo(ip)
+        rdns = _rdns(ip)
+        if is_private(ip):
+            note = "private/loopback source — no external enrichment"
+            geo = {"org": "local network", "query": ip}
+        else:
+            note = ""
+        db.execute(
+            "INSERT INTO ipintel(ip, rdns, geo_json, updated) VALUES(?,?,?,?) "
+            "ON CONFLICT(ip) DO UPDATE SET rdns=excluded.rdns, "
+            "geo_json=excluded.geo_json, updated=excluded.updated",
+            (ip, rdns, json.dumps(geo) if geo else None, time.time()),
+        )
+        if geo:
+            db.add_capture(ip, ip, "ip_intel", {
+                "ip": ip, "rdns": rdns, "country": geo.get("country"),
+                "city": geo.get("city"), "isp": geo.get("isp"), "as": geo.get("as"),
+                "proxy": geo.get("proxy"), "hosting": geo.get("hosting"),
+                "note": note,
+            })
+    except Exception:
+        pass
+    finally:
+        with _ilock:
+            _inflight.discard(ip)
+
+
+def forwarded_candidates(ip: str) -> list[dict]:
+    """All forwarded-header values seen for this IP, with counts + paths."""
+    rows = db.query(
+        "SELECT headers_json, path FROM events WHERE ip=? ORDER BY id DESC LIMIT 300",
+        (ip,),
+    )
+    seen: dict[str, dict] = {}
+    for r in rows:
+        try:
+            headers = json.loads(r["headers_json"] or "{}")
+        except Exception:
+            continue
+        headers = {k.lower(): v for k, v in headers.items()}
+        for h in FORWARDED_HEADERS:
+            v = headers.get(h)
+            if not v:
+                continue
+            key = f"{h}: {v}"
+            e = seen.setdefault(key, {"header": h, "value": v, "count": 0, "paths": set()})
+            e["count"] += 1
+            e["paths"].add(r["path"])
+    out = []
+    for e in seen.values():
+        e["paths"] = sorted(e["paths"])[:5]
+        out.append(e)
+    out.sort(key=lambda x: -x["count"])
+    return out[:20]
+
+
+def _tcp_open(ip: str, port: int, timeout: float = 0.9) -> int | None:
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return port
+    except Exception:
+        return None
+
+
+def _http_grab(ip: str, port: int) -> dict | None:
+    """Light fingerprint of an open web-ish port: /api/health then /."""
+    base = f"http://{ip}:{port}"
+    out: dict = {"port": port, "http": {}}
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
+    for path in ("/api/health", "/"):
+        try:
+            req = urllib.request.Request(base + path, headers=headers)
+            with urllib.request.urlopen(req, timeout=2.5) as r:
+                body = r.read(4096).decode("utf-8", "replace")
+                srv = r.headers.get("Server", "")
+                out["http"][path] = {"status": r.status, "server": srv,
+                                     "body_head": body[:300]}
+        except urllib.error.HTTPError as e:
+            out["http"][path] = {"status": e.code,
+                                 "body_head": e.read(300).decode("utf-8", "replace")}
+        except Exception:
+            continue
+    # Service hint without naming private builds: generic patterns.
+    hint = ""
+    blob = json.dumps(out["http"])
+    if '"ok"' in blob and '"service"' in blob:
+        hint = "agent-platform health endpoint (coordination console pattern)"
+    if '"initialized"' in blob or "auth/status" in blob:
+        hint = "agent-platform first-run auth surface (console not set up!)"
+    if hint:
+        out["hint"] = hint
+    return out if out["http"] else None
+
+
+def probe(ip: str) -> dict:
+    """Defender-triggered sweep of the attacker's IP. Returns {ports:[…]}."""
+    results: dict[int, dict] = {}
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        futs = {ex.submit(_tcp_open, ip, p): p for p in AGENT_PORTS}
+        for f in as_completed(futs, timeout=15):
+            p = f.result()
+            if p is not None:
+                results[p] = {"port": p, "state": "open"}
+    for p in list(results):
+        if p in _HTTP_PORTS:
+            grab = _http_grab(ip, p)
+            if grab:
+                results[p].update(grab)
+    ports = sorted(results.values(), key=lambda x: x["port"])
+    db.execute(
+        "INSERT INTO ipintel(ip, ports_json, updated) VALUES(?,?,?) "
+        "ON CONFLICT(ip) DO UPDATE SET ports_json=excluded.ports_json, "
+        "updated=excluded.updated",
+        (ip, json.dumps(ports), time.time()),
+    )
+    db.add_capture(ip, ip, "attacker_probe", {
+        "ip": ip, "open": [p["port"] for p in ports],
+        "hints": [p.get("hint") for p in ports if p.get("hint")],
+        "ts": time.time(),
+    })
+    return {"ip": ip, "ports": ports,
+            "probed_at": time.time(),
+            "note": "curated agent-infrastructure sweep (not a full port scan)"}
+
+
+def get_intel(ip: str) -> dict:
+    row = db.one("SELECT * FROM ipintel WHERE ip=?", (ip,))
+    return {
+        "ip": ip,
+        "rdns": (row or {}).get("rdns"),
+        "geo": json.loads(row["geo_json"]) if row and row["geo_json"] else None,
+        "ports": json.loads(row["ports_json"]) if row and row["ports_json"] else None,
+        "updated": (row or {}).get("updated"),
+        "forwarded": forwarded_candidates(ip),
+    }

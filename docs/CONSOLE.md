@@ -23,8 +23,36 @@ logged as an event — a bot looking for a console is intel too).
 - **Bulk escalation**: tick several sessions → an amber bulk bar appears →
   apply any mode (or the payload stack + custom text) to all of them at once
   (`POST /fire-control/api/command/bulk`).
-- **Detail tabs**: *timeline* (status-colored event stream with load-more)
-  and *captures* (grouped by kind with JSON drill-down).
+- **Detail tabs**: *timeline* (status-colored event stream with load-more),
+  *captures* (grouped by kind with JSON drill-down), and *attacker infra*
+  (see below).
+
+### Attacker infrastructure intel
+
+The **ATTACKER INFRA** tab answers "who and what is actually attacking me":
+
+- **Connecting IP** — as seen on the socket, with reverse DNS, geo/city,
+  ISP/org, AS number, and HOSTING/PROXY/VPN flags (auto-enriched in a
+  background thread on first contact, cached 7 days; external lookups go to
+  ip-api.com and can be disabled with `CB_IPINTEL_EXTERNAL=0`).
+- **Real-IP candidates** — every value captured in forwarded headers
+  (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`,
+  `X-Client-IP`, `CF-Connecting-IP`, `Via`) with occurrence counts and the
+  paths they appeared on. Attacker proxy chains leak origin addresses here;
+  fuzzed values are labeled as leads, not verdicts.
+- **Active probe** (defender-triggered button) — TCP sweep of the attacker's
+  IP over a curated agent-infrastructure port list (coordination console
+  :8787, recording proxy, DAST daemon ports, Docker API :2375, Postgres,
+  Redis, Elasticsearch, msfrpcd…) plus HTTP fingerprint grabs on open
+  web-ish ports (`/api/health`, `/` + `Server` header). Results land in the
+  capture ledger (`attacker_probe`).
+
+> Honeypot hardening note: the bait server **never trusts forwarded headers
+> for client identity** (`proxy_headers=False`) — uvicorn's default would let
+> attackers spoof new sessions per request. Forwarded headers are captured as
+> intel data only.
+
+API: `GET /fire-control/api/ipintel/{ip}` · `POST /fire-control/api/ipintel/{ip}/probe`.
 - **Command panel** (right): mode picker with explainer text, payload stack
   (any combination), custom injection text, ENGAGE TARGET.
 - **Keyboard**: ↑/↓ walk the rail, Esc deselects.

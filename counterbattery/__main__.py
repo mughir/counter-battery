@@ -23,10 +23,16 @@ def main() -> None:
     bait = uvicorn.Config(
         bait_app, host=config.BAIT_HOST, port=config.BAIT_PORT,
         log_level="warning", access_log=False, server_header=False,
+        # CRITICAL for a honeypot: never trust forwarded headers for client
+        # identity. uvicorn would otherwise rewrite request.client from
+        # X-Forwarded-For (loopback is trusted by default), letting attackers
+        # spoof new sessions per request. XFF is captured as intel DATA only.
+        proxy_headers=False,
     )
     console = uvicorn.Config(
         console_app, host=config.CONSOLE_BIND, port=config.CONSOLE_PORT,
         log_level="warning", access_log=False, server_header=False,
+        proxy_headers=False,
     )
     s_bait = uvicorn.Server(bait)
     s_console = uvicorn.Server(console)

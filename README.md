@@ -87,12 +87,18 @@ stand-down notice (`terminate-notice`). Modes escalate automatically for
 bot-verdicted sessions; anything can be stacked multi-poison style from the
 console.
 
-**4 · Harvest** — the console's HARVEST view aggregates vendor-classified
+**4 · Attacker infra intel** — every attacker IP is auto-enriched (rDNS,
+geo/ASN, hosting/VPN flags), forwarded-header leaks surface **real-IP
+candidates** behind their proxy chains, and a defender-triggered **active
+probe** sweeps the attacker's IP for reachable agent infrastructure
+(console :8787, Docker API :2375, data stores…) with HTTP fingerprints.
+
+**5 · Harvest** — the console's HARVEST view aggregates vendor-classified
 **API keys** (with the attacker's original base URL inferred from the key),
 registrations (operator, platform URL, task), and URLs mined from captured
 transcripts.
 
-**5 · Fire Control** — a defender dashboard built for 20-30+ concurrent
+**6 · Fire Control** — a defender dashboard built for 20-30+ concurrent
 agents: filter chips, search, threat-sorted rail with DOM-diff live updates,
 bulk escalation, tabbed detail (timeline/captures), HARVEST and CONTROL
 views, keyboard navigation. Protected by a loopback bind + optional token +

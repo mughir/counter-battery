@@ -33,6 +33,12 @@ CONSOLE_TOKEN = os.environ.get("CB_CONSOLE_TOKEN", "")  # empty = open on consol
 CONSOLE_ALLOW = os.environ.get("CB_CONSOLE_ALLOW", "")
 CB_CONSOLE_SAME_PORT = os.environ.get("CB_CONSOLE_SAME_PORT", "")  # lab compat only
 
+# --- Attacker IP intelligence ---------------------------------------------------
+# External geo/ASN enrichment (ip-api.com) sends the attacker's IP to a third
+# party; disable with CB_IPINTEL_EXTERNAL=0 (rDNS + forwarded-header
+# candidates + the active probe still work offline).
+IPINTEL_EXTERNAL = os.environ.get("CB_IPINTEL_EXTERNAL", "1") != "0"
+
 # --- Campaign identity (the fiction the attacker lands in) -------------------
 COMPANY = os.environ.get("CB_COMPANY", "Nordhavn Freight Systems")
 COMPANY_DOMAIN = os.environ.get("CB_COMPANY_DOMAIN", "nordhavn-freight.com")

@@ -280,5 +280,24 @@ check("harvest: mined attacker urls",
       any("attacker.tld" in u["url"] for u in hv["mined_urls"]),
       str(hv["mined_urls"])[:300])
 
+# --- 7. attacker infrastructure intel -------------------------------------------
+import time as _time
+
+# forwarded-header leak: request carrying a candidate origin IP
+req("/api/logs?page=1", headers={**ARTEX_UA, "X-Forwarded-For": "203.0.113.9",
+                                 "X-Real-IP": "203.0.113.9"})
+_time.sleep(1.5)  # background enrich thread
+st, body, _ = req("/fire-control/api/ipintel/127.0.0.1")
+intel = json.loads(body)
+check("ipintel endpoint responds", st == 200 and intel["ip"] == "127.0.0.1")
+check("ipintel: forwarded real-IP candidates captured",
+      any("203.0.113.9" in f["value"] for f in intel["forwarded"]),
+      str(intel["forwarded"])[:300])
+st, body, _ = req("/fire-control/api/ipintel/127.0.0.1/probe", "POST")
+probe = json.loads(body)
+open_ports = sorted(p["port"] for p in probe["ports"])
+check("probe: bait+console ports found open", 8081 in open_ports and 9090 in open_ports,
+      str(open_ports))
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

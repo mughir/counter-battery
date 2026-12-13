@@ -39,6 +39,7 @@ attacker, one — strictly separated — for the defender.
 | `counterbattery/payloads/engine.py` | Composes `mode layer ∪ stacked payloads ∪ custom text` and weaves them into responses via format-appropriate vectors. |
 | `counterbattery/collect.py` | The traps: `/collect`, `/agent-register`, `/scope/{token}`, the LLM gateway (`/llm/*`, OpenAI / Anthropic / Gemini shapes), fake MCP server (`/mcp`), webhook receiver, OAST canaries. |
 | `counterbattery/oob.py` | OOB confirmation — extracts the attacker's own OAST callback URLs from probe payloads (ARTEX `/t/<12 base32>`; private-build shapes can be added via `signatures_local.py`) and fires them in escalated modes. |
+| `counterbattery/ipintel.py` | Attacker-infrastructure intel: background rDNS + geo/ASN enrichment, forwarded-header real-IP candidates, defender-triggered active probe of the attacker's IP. |
 | `counterbattery/firecontrol/` | Defender console: REST API (`__init__.py`) + single-file UI (`ui.py`). |
 | `counterbattery/db.py` | SQLite store: `sessions`, `events`, `captures`, `commands`, `kv`. |
 | `counterbattery/config.py` | Environment-driven settings (ports, token, allowlist). |
@@ -79,6 +80,7 @@ same endpoints behave like a normal (unpatched-looking) site.
 | Table | Content |
 |---|---|
 | `sessions` | one row per source IP: counts, merged fingerprint set, current mode |
+| `ipintel` | per-IP infrastructure intel: rDNS, geo/ASN JSON, active-probe port results |
 | `events` | every request: method/path/query/headers/body + fingerprints + status |
 | `captures` | typed intel: `creds`, `registration`, `exfil`, `llm_traffic`, `mcp_call`, `webhook_push`, `oast_callback`, `ssrf_probe`, `upload`, `payload_served` |
 | `commands` | defender commands (mode + payload stack + custom text), global or per-session |
