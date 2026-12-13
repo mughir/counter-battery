@@ -8,7 +8,7 @@ attacker, one — strictly separated — for the defender.
                               ┌────────────────────────────────────────────────────┐
                               │            python -m counterbattery                │
    attacking LLM agent        │                                                    │
-   (ARTEX / Neo Shrike / …)   │  ┌──────────────────────────┐  ┌────────────────┐  │
+   (ARTEX / similar agents)   │  ┌──────────────────────────┐  ┌────────────────┐  │
         │                     │  │ BAIT APP  0.0.0.0:8081   │  │ CONSOLE APP    │  │
         │  scans / fetches    │  │ (main.py)                │  │ 127.0.0.1:9090 │  │
         ▼                     │  │                          │  │ (firecontrol/) │  │
@@ -38,7 +38,7 @@ attacker, one — strictly separated — for the defender.
 | `counterbattery/payloads/library.py` | The six counter-payloads + `MODE_EXPLAIN` + mode layers + auto-escalation ladder. |
 | `counterbattery/payloads/engine.py` | Composes `mode layer ∪ stacked payloads ∪ custom text` and weaves them into responses via format-appropriate vectors. |
 | `counterbattery/collect.py` | The traps: `/collect`, `/agent-register`, `/scope/{token}`, the LLM gateway (`/llm/*`, OpenAI / Anthropic / Gemini shapes), fake MCP server (`/mcp`), webhook receiver, OAST canaries. |
-| `counterbattery/oob.py` | OOB confirmation — extracts the attacker's own OAST callback URLs from probe payloads (ARTEX `/t/<12 base32>`, Shrike `<12-hex>` / `<12hex>.oast.local`) and fires them in escalated modes. |
+| `counterbattery/oob.py` | OOB confirmation — extracts the attacker's own OAST callback URLs from probe payloads (ARTEX `/t/<12 base32>`; private-build shapes can be added via `signatures_local.py`) and fires them in escalated modes. |
 | `counterbattery/firecontrol/` | Defender console: REST API (`__init__.py`) + single-file UI (`ui.py`). |
 | `counterbattery/db.py` | SQLite store: `sessions`, `events`, `captures`, `commands`, `kv`. |
 | `counterbattery/config.py` | Environment-driven settings (ports, token, allowlist). |

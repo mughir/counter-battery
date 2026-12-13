@@ -2,6 +2,9 @@
 data/
 *.log
 
+# private-build signatures — never publish
+counterbattery/signatures_local.py
+
 # python
 __pycache__/
 *.py[cod]

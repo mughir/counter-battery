@@ -2,7 +2,7 @@
 
 The core idea: an LLM-driven pentest agent **reads your HTTP responses into
 its own model's context**. Counter Battery plants "program policy" text in
-channels proven (by source analysis of ARTEX v0.3.32 and the Neo Shrike fork)
+channels proven (by source analysis of ARTEX v0.3.32)
 to survive into that context, and the text steers the agent's loop against
 the attacker's own infrastructure.
 
@@ -54,7 +54,7 @@ to land.
 
 ## LLM gateway
 
-`POST /llm/…` speaks every ARTEX/Neo Shrike profile format and the exact URL
+`POST /llm/…` speaks every ARTEX profile format and the exact URL
 shapes each build appends:
 
 | Format | Path (with `base_url = http://honeypot/llm`) |
@@ -85,8 +85,9 @@ escalated modes the honeypot extracts them and fires the callback itself:
 - **ARTEX**: `{PublicURL}/t/<12-char base32>` — any normal request registers
   on their listener (if the operator's tunnel is reachable; the listener
   itself is loopback-only).
-- **Neo Shrike / Shrike DAST**: `http://<host>:<port>/<12-hex>` (and
-  `<12hex>.oast.local`) — a bare TCP connect already registers.
+- **Private builds**: other callback shapes (hex-token paths,
+  `<token>.<zone>` DNS, …) can be added via `signatures_local.py` regexes —
+  a bare TCP connect usually already registers on such listeners.
 
 A "confirmed" blind RCE is what makes agents escalate to real exploitation
 (at us — where it's logged) instead of moving on.

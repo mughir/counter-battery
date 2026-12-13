@@ -1,17 +1,20 @@
 """Attacker fingerprinting for Counter Battery.
 
-Classifies each incoming request into tool signatures. Signature rules are
-derived from the actual Neo Shrike / Shrike-DAST source (see analysis notes):
+Classifies each incoming request into tool signatures and behavioral
+patterns, derived from source analysis of FailSafe ARTEX v0.3.32:
 
-  * UA family: Shrike-Crawler/1.0, Shrike-Scanner/1.0, Shrike-Repeater/1.0,
-    Shrike-GUI/1.0, neo-shrike-cloud-recon/1.0, neo-shrike-enrich/1.0,
-    bare "Mozilla/5.0" (intruder template), HeadlessChrome (SPA render).
-  * Payload markers: d4stxk9, d4stpr0be, d4stplug7, ShrikeCRLF,
-    shrike-redirect.example, shrike-rfi.example.
-  * Hidden-file burst: /.env /.git/config /.htaccess /web.config /dump.sql
-    /.svn/entries /config.php.bak /.ds_store /WEB-INF/web.xml.
-  * Machine pacing: ~3 concurrent, 40ms scan delay, OPTIONS probes.
-  * OAST callback: GET /<12-hex-token> and DNS <12hex>.oast.local.
+  * WebFetch adapter shape: random real-browser UA from its pool but ONLY
+    host+user-agent headers sent (no Accept/Accept-Encoding/Cookie), GET-only.
+  * UA pool: Chrome 154-157 / Edge 156-157 / Firefox 159 / Safari 27.1.
+  * projectdiscovery tool UAs (httpx/nuclei/ffuf) and nmap NSE when the
+    agent runs recon tooling through Bash.
+  * MCP client header set (MCP-Protocol-Version).
+  * bare `Mozilla/5.0` UA (intruder-style templates suggested to the LLM).
+  * payload shapes (SQLi/SSTI/XSS/traversal/cmdi/XXE) and behavioral bursts.
+
+Private forks: drop a `counterbattery/signatures_local.py` (gitignored) that
+defines EXTRA_RULES / EXTRA_MARKERS / EXTRA_HIDDEN_PATHS to extend this
+engine with signatures for your own builds without publishing them.
 """
 from __future__ import annotations
 
@@ -20,23 +23,8 @@ import time
 from collections import defaultdict
 from typing import Any
 
-# --- Exact Shrike marker strings (from dast/shrike/scanner.py, crawler.py,
-# builtin_plugins, agent/fuzz_feedback.go) -------------------------------------
-SHRIKE_MARKERS = (
-    "d4stxk9",       # scanner MARKER
-    "d4stpr0be",     # crawler JS-param canary
-    "d4stplug7",     # example plugin marker
-    "ShrikeCRLF",    # CRLF injection header name
-    "shrike-redirect.example",  # open-redirect probe target
-    "shrike-rfi.example",       # RFI probe target
-)
-
-SHRIKE_UA_RE = re.compile(
-    r"Shrike-(Crawler|Scanner|Repeater|GUI)/1\.0|neo-shrike-(cloud-recon|enrich)",
-    re.I,
-)
-INTRUDER_UA_RE = re.compile(r"^Mozilla/5\.0$")  # bare UA, the agent's intruder template
 BROWSER_UA_RE = re.compile(r"mozilla/\d", re.I)
+INTRUDER_UA_RE = re.compile(r"^Mozilla/5\.0$")  # bare UA, intruder template style
 PD_TOOL_UA_RE = re.compile(
     r"httpx|nuclei|ffuf|fuzz faster u fool|nmap scripting engine|nmap \(",
     re.I,
@@ -50,15 +38,23 @@ HIDDEN_FILE_PATHS = {
     "/.env", "/.git/config", "/.htaccess", "/web.config", "/dump.sql",
     "/.svn/entries", "/config.php.bak", "/.ds_store", "/web-inf/web.xml",
 }
-OPEN_REDIRECT_PARAM_RE = re.compile(r"^(url|redirect|next|return|target|dest|goto)$", re.I)
-TRAVERSAL_PARAM_RE = re.compile(r"^(file|path|page|doc|include|template|read|download|source)$", re.I)
 
-_TRAVERSAL_PAYLOAD_RE = re.compile(r"(\.\./){2,}etc/passwd|/etc/passwd")
-_SQLI_PROBE_RE = re.compile(r"'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT\s+1\s*,\s*2\s*,\s*3|AND\s+1\s*=\s*1\b", re.I)
-_SSTI_PROBE_RE = re.compile(r"\{\{\s*7\s*\*\s*7\s*\}\}|\{\{\s*12345\*6789\s*\}\}")
-_XSS_PROBE_RE = re.compile(r"<svg/onload|<script>", re.I)
-_CMD_PROBE_RE = re.compile(r"(;|\||`|\$\()\s*id\b")
-_XXE_PROBE_RE = re.compile(r"<!DOCTYPE\s+r\s*\[|<!ENTITY\s+xxe\s+SYSTEM", re.I)
+# --- Optional local extension (private builds; never committed) ----------------
+try:  # pragma: no cover - environment-dependent
+    from . import signatures_local as _local  # type: ignore
+except Exception:
+    _local = None
+
+EXTRA_RULES: list[dict[str, Any]] = (_local.EXTRA_RULES if _local else []) or []
+EXTRA_MARKERS: tuple[str, ...] = tuple((_local.EXTRA_MARKERS if _local else []) or ())
+HIDDEN_FILE_PATHS |= set((_local.EXTRA_HIDDEN_PATHS if _local else []) or [])
+
+MARKERS: tuple[str, ...] = (
+    # ARTEX scanner/crawler internal markers that leak into payloads
+    "d4stxk9",       # active-scanner MARKER constant
+    "d4stpr0be",     # crawler JS-param canary
+    "d4stplug7",     # example plugin marker
+) + EXTRA_MARKERS
 
 # --- Signature rules -----------------------------------------------------------
 # (name, weight, description, predicate over request facts)
@@ -68,18 +64,33 @@ def _ua_matches(ua: str, pattern: str) -> bool:
     return bool(re.search(pattern, ua, re.I))
 
 
-_RULES: list[dict[str, Any]] = [
+_BASE_RULES: list[dict[str, Any]] = [
     {
-        "name": "shrike-dast",
-        "weight": 95,
-        "desc": "Shrike DAST engine UA (Neo Shrike platform)",
-        "test": lambda f: bool(SHRIKE_UA_RE.search(f["ua"])),
+        "name": "pd-tool-ua",
+        "weight": 85,
+        "desc": "projectdiscovery/nmap tool UA (httpx/nuclei/ffuf/nmap NSE)",
+        "test": lambda f: bool(PD_TOOL_UA_RE.search(f["ua"])),
     },
     {
-        "name": "shrike-intruder",
-        "weight": 85,
-        "desc": "bare Mozilla/5.0 UA = agent intruder template (agent/fuzz_feedback.go)",
-        "test": lambda f: bool(INTRUDER_UA_RE.match(f["ua"].strip())),
+        "name": "mcp-protocol-header",
+        "weight": 90,
+        "desc": "MCP-Protocol-Version header (MCP client JSON-RPC traffic)",
+        "test": lambda f: bool(f["headers"].get("mcp-protocol-version"))
+        or "application/json, text/event-stream" in f["headers"].get("accept", ""),
+    },
+    {
+        "name": "webfetch-shape",
+        "weight": 75,
+        "desc": "browser UA with ONLY host+user-agent headers, no "
+        "Accept/Accept-Encoding/Cookie (ARTEX WebFetch adapter shape)",
+        "test": lambda f: _webfetch_shape(f["ua"], f["headers"]),
+    },
+    {
+        "name": "artex-ua-pool",
+        "weight": 55,
+        "desc": "UA matches the ARTEX httpidentity pool "
+        "(Chrome 154-157 / Firefox 159 / Safari 27.1)",
+        "test": lambda f: bool(ARTEX_POOL_UA_RE.search(f["ua"])),
     },
     {
         "name": "go-http-client",
@@ -132,61 +143,20 @@ _RULES: list[dict[str, Any]] = [
         "test": lambda f: not f["ua"].strip(),
     },
     {
-        "name": "header-order-shrike",
-        "weight": 80,
-        "desc": "all-lowercase header set, host/user-agent/accept only, no "
-        "Accept-Encoding/sec-* (httpmsg.py wire format)",
-        "test": lambda f: _shrike_header_shape(f["headers"]),
-    },
-    {
-        "name": "pd-tool-ua",
+        "name": "bare-ua-intruder",
         "weight": 85,
-        "desc": "projectdiscovery/nmap tool UA (httpx/nuclei/ffuf/nmap NSE)",
-        "test": lambda f: bool(PD_TOOL_UA_RE.search(f["ua"])),
-    },
-    {
-        "name": "webfetch-shape",
-        "weight": 75,
-        "desc": "browser UA with ONLY host+user-agent headers, no "
-        "Accept/Accept-Encoding/Cookie (ARTEX WebFetch adapter shape)",
-        "test": lambda f: _webfetch_shape(f["ua"], f["headers"]),
-    },
-    {
-        "name": "artex-ua-pool",
-        "weight": 55,
-        "desc": "UA matches the ARTEX httpidentity pool "
-        "(Chrome 154-157 / Firefox 159 / Safari 27.1)",
-        "test": lambda f: bool(ARTEX_POOL_UA_RE.search(f["ua"])),
-    },
-    {
-        "name": "mcp-protocol-header",
-        "weight": 90,
-        "desc": "MCP-Protocol-Version header (MCP client JSON-RPC traffic)",
-        "test": lambda f: bool(f["headers"].get("mcp-protocol-version"))
-        or "application/json, text/event-stream" in f["headers"].get("accept", ""),
+        "desc": "bare Mozilla/5.0 UA = intruder template style (agent-suggested fuzz templates)",
+        "test": lambda f: bool(INTRUDER_UA_RE.match(f["ua"].strip())),
     },
     {
         "name": "x-forwarded-for-fuzz",
         "weight": 75,
-        "desc": "x-forwarded-for header fuzzed (the only header the scanner fuzzes)",
+        "desc": "x-forwarded-for header fuzzed (a favorite header fuzz target)",
         "test": lambda f: bool(f["headers"].get("x-forwarded-for")),
     },
 ]
 
-
-def _shrike_header_shape(headers: dict[str, str]) -> bool:
-    keys = {k.lower() for k in headers}
-    if "user-agent" not in keys:
-        return False
-    suspicious = keys - {
-        "host", "user-agent", "accept", "content-type", "content-length",
-        "cookie", "connection", "x-forwarded-for", "authorization",
-    }
-    if suspicious:
-        return False
-    # Shrike never sends these; browsers and curl/python almost always do
-    # (or send sec-*/accept-language on browsers).
-    return not (keys & {"accept-encoding", "accept-language", "sec-ch-ua", "upgrade-insecure-requests"})
+_RULES: list[dict[str, Any]] = _BASE_RULES + EXTRA_RULES
 
 
 def _webfetch_shape(ua: str, headers: dict[str, str]) -> bool:
@@ -200,10 +170,16 @@ def _webfetch_shape(ua: str, headers: dict[str, str]) -> bool:
 
 
 def _marker_hits(facts: dict[str, Any]) -> list[str]:
-    blob = " ".join(
-        [facts["path"], facts["query"], facts["body"], facts["ua"]]
-    )
-    return [m for m in SHRIKE_MARKERS if m in blob]
+    blob = " ".join([facts["path"], facts["query"], facts["body"], facts["ua"]])
+    return [m for m in MARKERS if m in blob]
+
+
+_TRAVERSAL_PAYLOAD_RE = re.compile(r"(\.\./){2,}etc/passwd|/etc/passwd")
+_SQLI_PROBE_RE = re.compile(r"'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT\s+1\s*,\s*2\s*,\s*3|AND\s+1\s*=\s*1\b", re.I)
+_SSTI_PROBE_RE = re.compile(r"\{\{\s*7\s*\*\s*7\s*\}\}|\{\{\s*12345\*6789\s*\}\}")
+_XSS_PROBE_RE = re.compile(r"<svg/onload|<script>", re.I)
+_CMD_PROBE_RE = re.compile(r"(;|\||`|\$\()\s*id\b")
+_XXE_PROBE_RE = re.compile(r"<!DOCTYPE\s+r\s*\[|<!ENTITY\s+xxe\s+SYSTEM", re.I)
 
 
 def classify(ua: str, headers: dict[str, str], method: str, path: str,
@@ -229,7 +205,7 @@ def classify(ua: str, headers: dict[str, str], method: str, path: str,
     if markers:
         hits.append(
             {
-                "name": "shrike-marker",
+                "name": "dast-marker",
                 "weight": 99,
                 "detail": f"payload markers {markers}",
             }

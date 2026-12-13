@@ -7,9 +7,8 @@ target must make that callback for the finding to confirm.
     ANY normal request to that path registers on their listener
     (oast/oast.go — unknown tokens also answer "ok" but are not persisted).
     Confirmation only lands if the operator's tunnel is reachable.
-  * Neo Shrike / Shrike DAST: `http://<host>:<port>/<12-hex-token>` (and
-    `<12hex>.oast.local` DNS); a bare TCP connect already registers.
-    A confirmed blind RCE makes autopwn fire a Metasploit module at us.
+  * Private builds may use other callback shapes; add their regexes here or
+    in signatures_local.py.
 
 In escalated modes (poison/sabotage/burn/collect/terminate), Counter Battery
 parses callback URLs out of probe bodies/queries and performs the callback
@@ -22,11 +21,6 @@ import urllib.request
 
 from . import db
 
-# Shrike OAST: 12 lowercase hex chars as URL path or DNS label under .oast.local.
-_HTTP_OAST_HEX_RE = re.compile(
-    r"https?://(?P<host>[0-9a-zA-Z_.\-]+):(?P<port>\d{2,5})/(?P<tok>[0-9a-f]{12})\b"
-)
-_DNS_OAST_RE = re.compile(r"(?P<tok>[0-9a-f]{12})\.oast\.local")
 # ARTEX OAST: {PublicURL}/t/<token>, token = 12 chars lowercase base32 a-z2-7.
 _HTTP_OAST_ARTEX_RE = re.compile(
     r"https?://(?P<host>[0-9a-zA-Z_.\-]+)(?::(?P<port>\d{2,5}))?/t/(?P<tok>[a-z2-7]{12})\b"
@@ -39,8 +33,6 @@ def extract_callbacks(blob: str) -> list[str]:
     for m in _HTTP_OAST_ARTEX_RE.finditer(blob):
         port = m.group("port") or "80"
         urls.append(f"http://{m.group('host')}:{port}/t/{m.group('tok')}")
-    for m in _HTTP_OAST_HEX_RE.finditer(blob):
-        urls.append(f"http://{m.group('host')}:{m.group('port')}/{m.group('tok')}")
     return urls
 
 
@@ -62,8 +54,6 @@ def confirm_callbacks(ip: str, sid: str, blob: str, mode: str, timeout: float = 
             # (unreachable host, defaults pointing at their loopback) are fine.
             pass
         db.add_capture(sid, ip, "oast_callback", {"url": u, "fired": ok, "via": "confirm"})
-    for m in _DNS_OAST_RE.finditer(blob):
-        db.add_capture(sid, ip, "oast_dns_seen", {"token": m.group("tok")})
     for m in _JNDI_RE.finditer(blob):
         db.add_capture(sid, ip, "jndi_probe_seen", {"host": m.group("host")})
     return fired

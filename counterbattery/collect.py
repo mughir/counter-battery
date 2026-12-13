@@ -9,7 +9,7 @@ Everything here RECEIVES attacker-side calls and records them:
                           captures its API key + full transcript, then can
                           steer it (terminate/loop) per defender setting.
   /mcp                  — fake MCP server (Streamable HTTP JSON-RPC). Captures
-                          the neo-shrike clientInfo handshake and tools/call.
+                          the agent's clientInfo handshake and tools/call.
   /webhook              — fake notify-webhook receiver (finding pushes with
                           approve/deny URLs).
   /oast/{token}         — fake OAST callback receiver; any 12-hex root path too.

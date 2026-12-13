@@ -1,6 +1,6 @@
 """Counter Battery configuration.
 
-A honeypot that baits LLM-driven pentest agents (Neo Shrike / modified ARTEX),
+A honeypot that baits LLM-driven pentest agents (FailSafe ARTEX and similar),
 fingerprints them, harvests attacker intel, and serves counter-payloads that
 hijack the agent's own LLM loop back against the attacker's infrastructure.
 """

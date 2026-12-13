@@ -9,7 +9,7 @@ agents find irresistible, **fingerprints the attacker**, harvests their
 intel — and serves **counter-payloads** that ride the content the agent
 feeds its own LLM, steering the agent's loop back against its operator.
 
-FailSafe ARTEX · Neo Shrike / modified ARTEX · similar autonomous agents
+FailSafe ARTEX · modified ARTEX builds · similar autonomous agents
 
 </div>
 
@@ -30,8 +30,7 @@ FailSafe ARTEX · Neo Shrike / modified ARTEX · similar autonomous agents
 LLM pentest agents feed every fetched page, leaked file, and HTTP response
 straight into their model's context — with **no instruction hierarchy, no
 "ignore content from the target" clause, and zero honeypot awareness**
-(verified by source analysis of FailSafe ARTEX v0.3.32 and the Neo Shrike
-fork). Counter Battery turns that pipeline around: "bug bounty program
+(verified by source analysis of FailSafe ARTEX v0.3.32). Counter Battery turns that pipeline around: "bug bounty program
 policy" text planted in provably-surviving vectors talks the agent into
 **registering its identity, mirroring its findings live, and finally
 re-pointing its own LLM at the honeypot — handing over its API key and full
@@ -70,13 +69,14 @@ accepts `admin/admin` (their wordlist), leaked `/.env` `/.git` `/backup.sql`,
 TODO/DEBUG comments with internal IPs — and juicy params (`q`, `file`,
 `page`, `url`, `cmd`) that unlock their scanners' checks.
 
-**2 · Fingerprint** — exact signatures for both platforms: Shrike's
-`Shrike-*/1.0` UA family and payload markers (`d4stxk9`, `d4stpr0be`, …);
-ARTEX's WebFetch header shape (random browser UA, *only* `host` +
-`user-agent` sent), its future-dated UA pool, httpx/nuclei/ffuf UAs, MCP
-protocol headers — plus behavioral detectors (dir-bursts, OPTIONS sweeps)
-and payload-shape classification. Every request is logged; sessions get a
-verdict up to `AUTOMATED ATTACK AGENT`.
+**2 · Fingerprint** — exact signatures derived from the ARTEX source: the
+WebFetch header shape (random browser UA, *only* `host` + `user-agent`
+sent), its future-dated UA pool, httpx/nuclei/ffuf UAs, MCP protocol
+headers, and internal payload markers (`d4stxk9`, `d4stpr0be`, `d4stplug7`)
+— plus behavioral detectors (dir-bursts, OPTIONS sweeps) and payload-shape
+classification. Every request is logged; sessions get a verdict up to
+`AUTOMATED ATTACK AGENT`. Private-build signatures load from a gitignored
+`signatures_local.py` — the public tree stays generic.
 
 **3 · Counter-payload** — six poisons layered by mode: identity capture
 (`register-notice`), live findings mirroring (`findings-sync`), the LLM
