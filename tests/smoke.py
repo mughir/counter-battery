@@ -98,6 +98,8 @@ def req_raw(url: str):
 
 st, _ = req_raw(BAIT + "/fire-control")
 check("bait port hides console (404)", st == 404, f"st={st}")
+check("bait 404 is nginx-HTML, not FastAPI JSON (no stack leak)",
+      "404 Not Found" in body and "nginx/1.18.0" in body and "detail" not in body, body[:120])
 st, _ = req_raw(BAIT + "/fire-control/api/stats")
 check("bait port hides console API (404)", st == 404, f"st={st}")
 st, body = req_raw(CAP + "/fire-control")
