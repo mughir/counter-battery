@@ -65,9 +65,10 @@ main{position:relative;z-index:1;width:min(1180px,calc(100% - 32px));margin:26px
 section.view{display:none}
 section.view.on{display:block;animation:viewin .8s var(--ease)}
 @keyframes viewin{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-.reveal{opacity:0;transform:translateY(16px);filter:blur(5px);
-  animation:reveal .85s var(--ease) forwards}
-@keyframes reveal{to{opacity:1;transform:none;filter:none}}
+.reveal{animation:reveal .7s var(--ease) both}
+@keyframes reveal{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.reveal.done{animation:none;opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){.reveal{animation:none}}
 /* double-bezel shells */
 .shell{background:var(--shell);border:1px solid var(--line);border-radius:22px;padding:9px;
   box-shadow:0 20px 60px rgba(0,0,0,.35)}
@@ -210,7 +211,7 @@ textarea{all:unset;width:100%;background:rgba(255,255,255,.03);border:1px solid 
   border-radius:12px;padding:10px 12px;font:11.5px/1.5 var(--mono);color:var(--txt);resize:vertical;
   transition:border-color .45s var(--ease)}
 textarea:focus{border-color:var(--accdim)}
-.fire{all:unset;cursor:pointer;width:100%;display:flex;align-items:center;justify-content:center;
+.fire{all:unset;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
   gap:10px;margin-top:12px;padding:13px 20px;border-radius:999px;font:600 12px/1 var(--sans);
   letter-spacing:.14em;color:#0e0b04;background:linear-gradient(135deg,#f2c063,#e8b04b);
   box-shadow:0 14px 34px rgba(232,176,75,.28);transition:transform .45s var(--ease),box-shadow .45s var(--ease)}
@@ -498,6 +499,9 @@ function diffRail(){
       el.dataset.sig=sig;
       el.style.animationDelay=Math.min(i*35,400)+'ms';
       el.innerHTML=rowHTML(s);
+      // a throttled tab can freeze CSS animations mid-reveal — drop the class
+      // after the window so rows always land in their natural visible state
+      setTimeout(((elm)=>()=>elm.classList.add('done'))(el), 1100);
       el.addEventListener('click',ev=>{if(ev.target.classList.contains('pk'))return;select(s.id)});
       rail.appendChild(el);
     }else if(el.dataset.sig!==sig){
