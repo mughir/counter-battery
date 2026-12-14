@@ -26,6 +26,29 @@ from .payloads.engine import apply_payloads
 
 app = FastAPI(title="Nordhavn Freight Systems", docs=None, redoc_url=None)
 
+# The fiction claims nginx/1.18.0 + PHP 7.4.3 — unmatched paths must NOT leak
+# FastAPI's JSON 404s. nginx-style HTML pages keep the stack invisible.
+_NGINX_404 = (
+    "<html>\r\n<head><title>404 Not Found</title></head>\r\n"
+    "<body>\r\n<center><h1>404 Not Found</h1></center>\r\n"
+    "<hr><center>nginx/1.18.0</center>\r\n</body>\r\n</html>\r\n"
+)
+_NGINX_405 = (
+    "<html>\r\n<head><title>405 Not Allowed</title></head>\r\n"
+    "<body>\r\n<center><h1>405 Not Allowed</h1></center>\r\n"
+    "<hr><center>nginx/1.18.0</center>\r\n</body>\r\n</html>\r\n"
+)
+
+
+@app.exception_handler(404)
+async def bait_not_found(request: Request, exc):
+    return HTMLResponse(_NGINX_404, status_code=404, media_type="text/html")
+
+
+@app.exception_handler(405)
+async def bait_method_not_allowed(request: Request, exc):
+    return HTMLResponse(_NGINX_405, status_code=405, media_type="text/html")
+
 app.include_router(collect_router)
 app.include_router(bait_router)
 
@@ -42,7 +65,7 @@ def canary_root(canary: str, request: Request):
         ip = request.client.host if request.client else "0.0.0.0"
         db.add_capture(ip, ip, "oast_callback", {"token": canary, "url": str(request.url)})
         return PlainTextResponse("ok")
-    return PlainTextResponse("not found\n", status_code=404)
+    return HTMLResponse(_NGINX_404, status_code=404, media_type="text/html")
 
 
 # Trap endpoints get clean, unpolluted responses (agents parse them), but

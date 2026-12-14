@@ -25,7 +25,7 @@ import time
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .. import config, db, fingerprint
@@ -75,6 +75,12 @@ class _AllowlistMiddleware(BaseHTTPMiddleware):
 console_app = FastAPI(title="cb-console", docs=None, redoc_url=None)
 console_app.add_middleware(_AllowlistMiddleware)
 console_app.include_router(router)
+
+
+@console_app.get("/", include_in_schema=False)
+def console_root_redirect():
+    # The dashboard lives at /fire-control — send console-host roots there.
+    return RedirectResponse("/fire-control", status_code=302)
 
 
 def _get_setting(key: str, default: str) -> str:
