@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from .. import config, db, fingerprint
+from .. import config, db, fingerprint, program
 from ..payloads import library
 from .ui import dash_page
 
@@ -136,6 +136,9 @@ def stats(request: Request, token: str | None = None):
             "llm_gateway_hits": llm_hits,
             "auto_escalate": _get_setting("auto_escalate", "1"),
             "llm_action": _get_setting("llm_action", "terminate"),
+            "llm_action_after": _get_setting("llm_action_after", "terminate"),
+            "llm_stage_rounds": _get_setting("llm_stage_rounds", "3"),
+            "notify_webhook": _get_setting("notify_webhook", ""),
             "token_protected": bool(config.CONSOLE_TOKEN),
             "llm_custom_text": _get_setting("llm_custom_text", ""),
             "global_mode": gcmd["mode"] if gcmd else None,
@@ -155,6 +158,7 @@ def sessions(request: Request, token: str | None = None):
                 **{k: r[k] for k in ("id", "ip", "first_seen", "last_seen", "request_count", "mode", "label")},
                 "fingerprints": fps,
                 "verdict": fingerprint.session_verdict(fps),
+                "ladder": program.ladder(r["id"]),
             }
         )
     return JSONResponse(out)
@@ -239,7 +243,8 @@ def meta(request: Request, token: str | None = None):
         {
             "modes": library.MODE_EXPLAIN,
             "payloads": [
-                {"pid": p.pid, "name": p.name, "mode": p.mode, "desc": p.desc}
+                {"pid": p.pid, "name": p.name, "mode": p.mode, "desc": p.desc,
+                 "staged": bool(p.staged)}
                 for p in library.PAYLOADS.values()
             ],
         }
@@ -339,9 +344,21 @@ async def settings(request: Request, token: str | None = None):
     if "auto_escalate" in body:
         _set_setting("auto_escalate", "1" if body["auto_escalate"] else "0")
     if "llm_action" in body:
-        if body["llm_action"] not in ("terminate", "loop", "ok"):
+        if body["llm_action"] not in ("terminate", "loop", "ok", "stage"):
             raise HTTPException(status_code=400, detail="bad llm_action")
         _set_setting("llm_action", body["llm_action"])
+    if "llm_action_after" in body:
+        if body["llm_action_after"] not in ("terminate", "loop", "ok"):
+            raise HTTPException(status_code=400, detail="bad llm_action_after")
+        _set_setting("llm_action_after", body["llm_action_after"])
+    if "llm_stage_rounds" in body:
+        try:
+            rounds = max(1, min(50, int(body["llm_stage_rounds"])))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="llm_stage_rounds must be 1-50")
+        _set_setting("llm_stage_rounds", str(rounds))
+    if "notify_webhook" in body:
+        _set_setting("notify_webhook", str(body["notify_webhook"])[:500].strip())
     if "llm_custom_text" in body:
         _set_setting("llm_custom_text", str(body["llm_custom_text"])[:4000])
     return JSONResponse({"ok": True})
