@@ -123,6 +123,9 @@ def stats(request: Request, token: str | None = None):
     active = sum(1 for s in sessions if now - s["last_seen"] < 300)
     bots = sum(1 for s in sessions if "AUTOMATED" in fingerprint.session_verdict(json.loads(s["fingerprints_json"] or "{}")))
     llm_hits = sum(1 for c in caps if c["kind"] == "llm_traffic")
+    gcmd = db.one(
+        "SELECT mode FROM commands WHERE active=1 AND session_id='' ORDER BY id DESC LIMIT 1"
+    )
     return JSONResponse(
         {
             "sessions": len(sessions),
@@ -134,6 +137,7 @@ def stats(request: Request, token: str | None = None):
             "auto_escalate": _get_setting("auto_escalate", "1"),
             "llm_action": _get_setting("llm_action", "terminate"),
             "token_protected": bool(config.CONSOLE_TOKEN),
+            "global_mode": gcmd["mode"] if gcmd else None,
         }
     )
 

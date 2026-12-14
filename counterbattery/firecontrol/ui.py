@@ -366,9 +366,30 @@ textarea:focus{border-color:var(--accdim)}
 
 <!-- ==================== CONTROL ==================== -->
 <section class="view" id="view-control">
+  <div class="shell" style="margin-bottom:12px"><div class="core pad">
+    <div class="eyebrow">How the layers resolve — precedence</div>
+    <div class="modedesc" style="margin-top:10px">
+      <b>1 · Per-session command</b> (SESSIONS view → ENGAGE TARGET, or bulk) —
+      always wins for that attacker.<br>
+      <b>2 · Global mode</b> (left card) — used by any session without its own
+      command.<br>
+      <b>3 · Auto-defense ladder</b> — runs <u>only when no Global mode is
+      set</u>: bot sessions escalate bait → collect → sabotage → burn by
+      request count.<br>
+      <b>LLM gateway action</b> — a separate layer, not a mode: what our
+      gateway <u>replies</u> once an agent actually re-points its LLM at
+      <code>/llm</code>. Applies regardless of 1–3.
+    </div>
+    <div id="escWarn" class="modedesc" style="display:none;margin-top:10px;
+      border-color:rgba(255,97,97,.4);color:var(--red)">
+      ⚠ A Global mode is active — the auto-defense ladder is <b>bypassed for
+      every session</b> (they all inherit the Global mode). Clear the global
+      mode (set it to <code>bait</code>) to let the ladder run.
+    </div>
+  </div></div>
   <div class="bento2">
     <div class="shell"><div class="core pad">
-      <div class="eyebrow">Global mode — default for unknown sessions</div>
+      <div class="eyebrow">Global mode — default for sessions without a specific command</div>
       <div class="modes" id="modes" style="margin:12px 0 4px"></div>
       <div class="modedesc" id="gModeDesc"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Global payload stack</h3>
@@ -380,9 +401,17 @@ textarea:focus{border-color:var(--accdim)}
     <div class="shell"><div class="core pad">
       <div class="eyebrow">Auto-defense</div>
       <div class="switch"><input type="checkbox" id="autoEsc"><label for="autoEsc">auto-escalate bots — bait → collect → sabotage → burn</label></div>
-      <div class="eyebrow" style="margin-top:20px">LLM gateway action</div>
+      <div class="eyebrow" style="margin-top:20px">LLM gateway action — the agent's "brain", after hijack</div>
       <div class="modes" id="llmModes" style="margin:12px 0 4px"></div>
-      <div class="modedesc">What the gateway answers once the agent re-points its LLM at us: <b>terminate</b> — stand-down order; <b>loop</b> — mandatory re-verification (burn); <b>ok</b> — neutral ack (passive observation).</div>
+      <div class="modedesc">The attacking agent's decisions come from an LLM
+      API. If the <b>llm-gateway payload</b> convinces it to re-point that API
+      at us, every "thought" it has flows through this honeypot — and it
+      waits for us to answer. This picks the answer we send as its brain:
+      <b>terminate</b> — its brain orders it to stand down (attack ends) ·
+      <b>loop</b> — its brain orders endless re-verification (burns their
+      tokens) · <b>ok</b> — neutral reply (we silently read the full
+      transcript and let them keep going). Takes effect only when
+      <code>/llm</code> receives traffic.</div>
       <div class="eyebrow" style="margin-top:20px">Console access</div>
       <div class="switch" style="margin-top:8px"><span id="tokStatus" class="small">checking…</span></div>
       <div class="tool" style="margin:8px 0"><input id="curTok" type="password" placeholder="current token (empty in lab mode)"></div>
@@ -708,6 +737,8 @@ async function refresh(){
   const ncaps=Object.values(st.captures||{}).reduce((a,b)=>a+b,0);setNum($('k-caps'),ncaps);
   diffRail();bulkUI();
   $('autoEsc').checked=st.auto_escalate==='1';
+  const warn=$('escWarn');
+  if(warn)warn.style.display=(st.auto_escalate==='1'&&(st.global_mode&&st.global_mode!=='bait'))?'block':'none';
   const ts=$('tokStatus');
   if(ts)ts.textContent=st.token_protected?'protected — token active':'OPEN — lab mode (no token set)';
   $('ctrlCaps').innerHTML=Object.entries(st.captures||{}).map(([k,v])=>`<div class="urlrow"><span class="u">${esc(k)}</span><span class="c">${v}</span></div>`).join('')||'<div class="empty">none</div>';
