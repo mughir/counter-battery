@@ -127,6 +127,7 @@ def stats(request: Request, token: str | None = None):
             "llm_gateway_hits": llm_hits,
             "auto_escalate": _get_setting("auto_escalate", "1"),
             "llm_action": _get_setting("llm_action", "terminate"),
+            "token_protected": bool(config.CONSOLE_TOKEN),
         }
     )
 
@@ -331,6 +332,37 @@ async def settings(request: Request, token: str | None = None):
             raise HTTPException(status_code=400, detail="bad llm_action")
         _set_setting("llm_action", body["llm_action"])
     return JSONResponse({"ok": True})
+
+
+@router.post("/fire-control/api/settings/token")
+async def change_token(request: Request, token: str | None = None):
+    """Change the console access token live.
+
+    Requires the CURRENT token in the body (defense against a stale UI or a
+    driven browser — knowing the active token is the credential). Applies
+    immediately and persists to .env so it survives restarts.
+    """
+    _guard(request, token)
+    body = await request.json()
+    current = body.get("current_token", "")
+    new = (body.get("new_token") or "").strip()
+    ok_current = (not config.CONSOLE_TOKEN and current == "") or current == config.CONSOLE_TOKEN
+    if not ok_current:
+        raise HTTPException(status_code=403, detail="current token does not match")
+    if len(new) < 8:
+        raise HTTPException(status_code=400, detail="new token must be at least 8 characters")
+    if any(c in new for c in "\r\n \"'&"):
+        raise HTTPException(status_code=400, detail="new token contains forbidden characters")
+    config.CONSOLE_TOKEN = new
+    config.set_env_file_value("CB_CONSOLE_TOKEN", new)
+    return JSONResponse(
+        {
+            "ok": True,
+            "protected": True,
+            "note": "applied immediately and persisted to .env; update any "
+                    "bookmarked ?token= URLs",
+        }
+    )
 
 
 @router.get("/fire-control/api/events")

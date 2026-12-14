@@ -85,6 +85,15 @@ Three layers (details in the main README):
 2. **Token** — `CB_CONSOLE_TOKEN` gates every API call via `?token=`,
    `X-Console-Token` header, or `cb_token` cookie; the UI shows a lock
    screen and stores the token only in the browser's localStorage.
+   **There is no default token** — empty means lab mode (open on loopback).
+
+   Set it in `.env` (copy `.env.example`) or as an environment variable —
+   or change it **live from the console**: CONTROL view → *Console access*
+   → enter current token + new token (min 8 chars) → SET TOKEN. Applies
+   immediately and persists to `.env` (survives restarts); the running UI
+   updates its stored token automatically. API:
+   `POST /fire-control/api/settings/token` `{current_token, new_token}` —
+   requires the current token in the body, rejects weak/short values.
 3. **IP allowlist** — `CB_CONSOLE_ALLOW="127.,10.60.0."` (exact or prefix
    entries); disallowed sources get the same generic 404.
 

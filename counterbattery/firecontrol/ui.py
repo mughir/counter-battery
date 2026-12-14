@@ -382,6 +382,12 @@ textarea:focus{border-color:var(--accdim)}
       <div class="eyebrow" style="margin-top:20px">LLM gateway action</div>
       <div class="modes" id="llmModes" style="margin:12px 0 4px"></div>
       <div class="modedesc">What the gateway answers once the agent re-points its LLM at us: <b>terminate</b> — stand-down order; <b>loop</b> — mandatory re-verification (burn); <b>ok</b> — neutral ack (passive observation).</div>
+      <div class="eyebrow" style="margin-top:20px">Console access</div>
+      <div class="switch" style="margin-top:8px"><span id="tokStatus" class="small">checking…</span></div>
+      <div class="tool" style="margin:8px 0"><input id="curTok" type="password" placeholder="current token (empty in lab mode)"></div>
+      <div class="tool" style="margin:8px 0"><input id="newTok" type="password" placeholder="new token (min 8 chars)"></div>
+      <button class="fire" style="width:auto;margin-top:6px;padding:11px 20px" onclick="applyToken()">SET TOKEN<span class="ic">↗</span></button>
+      <div class="modedesc" style="margin-top:10px">Applies immediately and persists to <b>.env</b> (survives restarts). The UI updates its stored token automatically; update any <code>?token=</code> bookmarks.</div>
       <div class="eyebrow" style="margin-top:20px">Capture ledger</div>
       <div id="ctrlCaps" style="margin-top:8px"></div>
     </div></div>
@@ -698,11 +704,27 @@ async function refresh(){
   const ncaps=Object.values(st.captures||{}).reduce((a,b)=>a+b,0);setNum($('k-caps'),ncaps);
   diffRail();bulkUI();
   $('autoEsc').checked=st.auto_escalate==='1';
+  const ts=$('tokStatus');
+  if(ts)ts.textContent=st.token_protected?'protected — token active':'OPEN — lab mode (no token set)';
   $('ctrlCaps').innerHTML=Object.entries(st.captures||{}).map(([k,v])=>`<div class="urlrow"><span class="u">${esc(k)}</span><span class="c">${v}</span></div>`).join('')||'<div class="empty">none</div>';
   if(HARMODE)loadHarvest();
 }
 $('autoEsc').addEventListener('change',async e=>{
   await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_escalate:e.target.checked})});toast('saved')});
+
+async function applyToken(){
+  const cur=$('curTok').value, nt=$('newTok').value.trim();
+  if(nt.length<8){toast('new token: min 8 chars');return}
+  try{
+    await j('/fire-control/api/settings/token',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({current_token:cur,new_token:nt})});
+    TOK=nt;localStorage.setItem('cb_tok',nt);
+    document.cookie='cb_token='+encodeURIComponent(nt)+'; Path=/; SameSite=Strict';
+    $('curTok').value='';$('newTok').value='';
+    $('tokStatus').textContent='protected — token set';
+    toast('console token updated (persisted to .env)');
+  }catch(e){}
+}
 
 /* keyboard: ↑/↓ move through the rail, Esc deselect */
 document.addEventListener('keydown',e=>{

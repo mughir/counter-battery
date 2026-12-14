@@ -34,6 +34,28 @@ def _load_dotenv() -> None:
         pass  # a broken .env must never keep the honeypot from starting
 
 
+def set_env_file_value(key: str, value: str) -> None:
+    """Upsert KEY=VALUE into the project-root .env (used by the console's
+    live token change — persists across restarts without a shell)."""
+    path = _ROOT / ".env"
+    lines: list[str] = []
+    if path.exists():
+        lines = path.read_text(encoding="utf-8").splitlines()
+    out: list[str] = []
+    replaced = False
+    for line in lines:
+        if line.strip().startswith(f"{key}="):
+            out.append(f"{key}={value}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        while out and not out[-1].strip():
+            out.pop()
+        out.append(f"{key}={value}")
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
 _load_dotenv()
 
 DATA_DIR = Path(os.environ.get("CB_DATA_DIR", _ROOT / "data"))

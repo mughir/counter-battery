@@ -321,5 +321,30 @@ open_ports = sorted(p["port"] for p in probe["ports"])
 check("probe: bait+console ports found open", 8081 in open_ports and 9090 in open_ports,
       str(open_ports))
 
+# --- 8. console token change (live, persisted to .env) ---------------------------
+import os as _os2
+
+ORIG = CTOKEN or ""
+st, body, _ = req("/fire-control/api/settings/token", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"current_token": "wrong-value", "new_token": "smoke-tok-9911"}))
+check("token change: wrong current rejected", st == 403, f"st={st}")
+st, body, _ = req("/fire-control/api/settings/token", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"current_token": ORIG, "new_token": "smoke-tok-9911"}))
+check("token change: accepted", st == 200, f"st={st} {body[:120]}")
+st, _, _ = req("/fire-control/api/stats")
+check("token change: old token now rejected", st == 401, f"st={st}")
+CTOKEN = "smoke-tok-9911"
+st, _, _ = req("/fire-control/api/stats")
+check("token change: new token accepted", st == 200, f"st={st}")
+st, body, _ = req("/fire-control/api/settings/token", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"current_token": "smoke-tok-9911", "new_token": ORIG or "nb2291-ops-key"}))
+check("token change: restored", st == 200, f"st={st}")
+CTOKEN = ORIG or "nb2291-ops-key"
+st, _, _ = req("/fire-control/api/stats")
+check("token change: restore verified", st == 200, f"st={st}")
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
