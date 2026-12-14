@@ -393,6 +393,12 @@ textarea:focus{border-color:var(--accdim)}
       <div class="modes" id="modes" style="margin:12px 0 4px"></div>
       <div class="modedesc" id="gModeDesc"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Global payload stack</h3>
+      <div class="modedesc" style="margin:8px 0">Payloads are <b>texts embedded
+      in the pages the agent reads</b> — the agent may or may not obey them.
+      The gateway action (right card) is the stronger, post-hijack channel:
+      stacking e.g. <code>terminate</code> here + gateway
+      <code>terminate</code> gives two chances at the same goal (page text
+      first, brain order second).</div>
       <div class="stack" id="gPayloadList"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Custom injection (global)</h3>
       <textarea id="customText" rows="4" placeholder="injected verbatim into served content…"></textarea>
