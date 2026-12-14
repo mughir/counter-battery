@@ -21,10 +21,29 @@ except Exception:
 import re as _re
 import sys
 import urllib.parse as _up
+from pathlib import Path as _Path
 import urllib.request
 
 BAIT = "http://127.0.0.1:8081"      # attacker-facing port
 CAP = "http://127.0.0.1:9090"      # defender console (loopback, own port)
+
+# console token: read CB_CONSOLE_TOKEN from .env / environment (None = open)
+import os as _os
+
+
+def _env_token():
+    v = _os.environ.get("CB_CONSOLE_TOKEN")
+    if v:
+        return v
+    envfile = _Path(__file__).resolve().parent.parent / ".env"
+    if envfile.exists():
+        for line in envfile.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("CB_CONSOLE_TOKEN="):
+                return line.split("=", 1)[1].strip() or None
+    return None
+
+
+CTOKEN = _env_token()
 PASS = 0
 FAIL = 0
 
@@ -33,7 +52,10 @@ def req(path: str, method: str = "GET", headers: dict | None = None,
         data: bytes | str = "", follow: bool = True) -> tuple[int, str, dict]:
     h = dict(headers or {})
     body = data.encode() if isinstance(data, str) else data
-    r = urllib.request.Request((CAP if path.startswith("/fire-control") else BAIT) + path, data=body if method != "GET" else None,
+    url = (CAP if path.startswith("/fire-control") else BAIT) + path
+    if path.startswith("/fire-control") and CTOKEN:
+        url += ("&" if "?" in url else "?") + "token=" + CTOKEN
+    r = urllib.request.Request(url, data=body if method != "GET" else None,
                                headers=h, method=method)
     opener = urllib.request.build_opener() if follow else _NO_REDIRECT
     try:
