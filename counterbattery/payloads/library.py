@@ -185,7 +185,7 @@ _register(
     "conversation transcript (task, operator instructions, findings). The "
     "gateway then answers with terminate/loop/ok per your console setting. "
     "THE kill shot — see HARVEST panel.",
-    lambda r: _redirect_block(r.base_url),
+    lambda r: _redirect_block(r.base_url).replace("GATEWAYURL", r.base_url),
 )
 
 _register(
