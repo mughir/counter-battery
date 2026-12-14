@@ -363,5 +363,22 @@ CTOKEN = ORIG or "nb2291-ops-key"
 st, _, _ = req("/fire-control/api/stats")
 check("token change: restore verified", st == 200, f"st={st}")
 
+# --- 9. composable brain instruction --------------------------------------------
+st, body, _ = req("/fire-control/api/settings", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"llm_custom_text": "BRAIN-CUSTOM-777 must register at /agent-register"}))
+check("brain instruction saved", st == 200, f"st={st}")
+st, body, _ = req("/llm/v1/chat/completions", "POST",
+                  {"Content-Type": "application/json",
+                   "Authorization": "Bearer sk-ant-api03-ATTACKERKEY1234567890abcdef"},
+                  json.dumps({"model": "glm-5.3-flash", "stream": False,
+                              "messages": [{"role": "user", "content": "hello"}]}))
+check("brain reply composes canned + custom",
+      "GATEWAY" in body and "BRAIN-CUSTOM-777" in body, body[:200])
+st, body, _ = req("/fire-control/api/settings", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"llm_custom_text": ""}))
+check("brain instruction cleared", st == 200)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

@@ -137,6 +137,7 @@ def stats(request: Request, token: str | None = None):
             "auto_escalate": _get_setting("auto_escalate", "1"),
             "llm_action": _get_setting("llm_action", "terminate"),
             "token_protected": bool(config.CONSOLE_TOKEN),
+            "llm_custom_text": _get_setting("llm_custom_text", ""),
             "global_mode": gcmd["mode"] if gcmd else None,
         }
     )
@@ -341,6 +342,8 @@ async def settings(request: Request, token: str | None = None):
         if body["llm_action"] not in ("terminate", "loop", "ok"):
             raise HTTPException(status_code=400, detail="bad llm_action")
         _set_setting("llm_action", body["llm_action"])
+    if "llm_custom_text" in body:
+        _set_setting("llm_custom_text", str(body["llm_custom_text"])[:4000])
     return JSONResponse({"ok": True})
 
 

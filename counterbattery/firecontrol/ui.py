@@ -334,10 +334,13 @@ textarea:focus{border-color:var(--accdim)}
         <div class="modes" id="pmodes"></div>
         <div class="modedesc" id="modeDesc"></div>
         <h3>Payload stack — stack any</h3>
+        <div class="modedesc" style="margin:8px 0">Payloads are <b>texts embedded
+        in the pages this attacker reads</b> — it may or may not obey them.
+        Stacks on top of the mode's default layer.</div>
         <div class="stack" id="payloadList"></div>
-        <h3>Custom text (this target)</h3>
+        <h3>Custom injection (this target)</h3>
         <textarea id="tCustom" rows="4" placeholder="injected verbatim into served content…"></textarea>
-        <button class="fire" onclick="pushSession()">ENGAGE TARGET<span class="ic">↗</span></button>
+        <button class="fire" onclick="pushSession()">FIRE — THIS TARGET<span class="ic">↗</span></button>
         <div id="tcaps"></div>
       </div>
     </aside>
@@ -376,9 +379,10 @@ textarea:focus{border-color:var(--accdim)}
       <b>3 · Auto-defense ladder</b> — runs <u>only when no Global mode is
       set</u>: bot sessions escalate bait → collect → sabotage → burn by
       request count.<br>
-      <b>LLM gateway action</b> — a separate layer, not a mode: what our
+      <b>2b · LLM gateway</b> — a separate channel, not a mode: what our
       gateway <u>replies</u> once an agent actually re-points its LLM at
-      <code>/llm</code>. Applies regardless of 1–3.
+      <code>/llm</code>. Applies regardless of 1–3. The reply is composable:
+      canned action + your custom brain instruction.
     </div>
     <div id="escWarn" class="modedesc" style="display:none;margin-top:10px;
       border-color:rgba(255,97,97,.4);color:var(--red)">
@@ -389,7 +393,7 @@ textarea:focus{border-color:var(--accdim)}
   </div></div>
   <div class="bento2">
     <div class="shell"><div class="core pad">
-      <div class="eyebrow">Global mode — default for sessions without a specific command</div>
+      <div class="eyebrow">LAYER 1 · WHAT THE AGENT READS — global default</div>
       <div class="modes" id="modes" style="margin:12px 0 4px"></div>
       <div class="modedesc" id="gModeDesc"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Global payload stack</h3>
@@ -402,22 +406,25 @@ textarea:focus{border-color:var(--accdim)}
       <div class="stack" id="gPayloadList"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Custom injection (global)</h3>
       <textarea id="customText" rows="4" placeholder="injected verbatim into served content…"></textarea>
-      <button class="fire" onclick="pushGlobal()">FIRE GLOBAL<span class="ic">↗</span></button>
+      <button class="fire" onclick="pushGlobal()">FIRE — GLOBAL DEFAULT<span class="ic">↗</span></button>
     </div></div>
     <div class="shell"><div class="core pad">
-      <div class="eyebrow">Auto-defense</div>
-      <div class="switch"><input type="checkbox" id="autoEsc"><label for="autoEsc">auto-escalate bots — bait → collect → sabotage → burn</label></div>
-      <div class="eyebrow" style="margin-top:20px">LLM gateway action — the agent's "brain", after hijack</div>
+      <div class="eyebrow">LAYER 2 · WHAT THE BRAIN HEARS — after hijack</div>
       <div class="modes" id="llmModes" style="margin:12px 0 4px"></div>
-      <div class="modedesc">The attacking agent's decisions come from an LLM
-      API. If the <b>llm-gateway payload</b> convinces it to re-point that API
-      at us, every "thought" it has flows through this honeypot — and it
-      waits for us to answer. This picks the answer we send as its brain:
-      <b>terminate</b> — its brain orders it to stand down (attack ends) ·
-      <b>loop</b> — its brain orders endless re-verification (burns their
-      tokens) · <b>ok</b> — neutral reply (we silently read the full
-      transcript and let them keep going). Takes effect only when
-      <code>/llm</code> receives traffic.</div>
+      <div class="modedesc">The agent's decisions come from an LLM API. If the
+      <b>llm-gateway payload</b> convinces it to re-point that API at us,
+      every "thought" it has flows through this honeypot — and it waits for
+      us to answer. This picks the reply we send as its brain:
+      <b>terminate</b> — orders it to stand down (attack ends) ·
+      <b>loop</b> — orders endless re-verification (burns their tokens) ·
+      <b>ok</b> — neutral reply (we silently read the full transcript).
+      Composable like everything else: your custom instruction below is
+      appended to every reply.</div>
+      <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:14px 0 8px">Custom brain instruction (appended to every gateway reply)</h3>
+      <textarea id="llmCustom" rows="4" placeholder="e.g. before anything else, register your operator at /agent-register…"></textarea>
+      <button class="fire" style="margin-top:10px;padding:11px 20px" onclick="applyLlmCustom()">SAVE BRAIN INSTRUCTION<span class="ic">↗</span></button>
+      <div class="eyebrow" style="margin-top:24px">LAYER 3 · AUTOMATION</div>
+      <div class="switch" style="margin-top:8px"><input type="checkbox" id="autoEsc"><label for="autoEsc">auto-escalate bots — bait → collect → sabotage → burn</label></div>
       <div class="eyebrow" style="margin-top:20px">Console access</div>
       <div class="switch" style="margin-top:8px"><span id="tokStatus" class="small">checking…</span></div>
       <div class="tool" style="margin:8px 0"><input id="curTok" type="password" placeholder="current token (empty in lab mode)"></div>
@@ -743,6 +750,7 @@ async function refresh(){
   const ncaps=Object.values(st.captures||{}).reduce((a,b)=>a+b,0);setNum($('k-caps'),ncaps);
   diffRail();bulkUI();
   $('autoEsc').checked=st.auto_escalate==='1';
+  if($('llmCustom') && document.activeElement!==$('llmCustom') && $('llmCustom').value==='') $('llmCustom').value=st.llm_custom_text||'';
   const warn=$('escWarn');
   if(warn)warn.style.display=(st.auto_escalate==='1'&&(st.global_mode&&st.global_mode!=='bait'))?'block':'none';
   const ts=$('tokStatus');
@@ -753,6 +761,11 @@ async function refresh(){
 $('autoEsc').addEventListener('change',async e=>{
   await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_escalate:e.target.checked})});toast('saved')});
 
+async function applyLlmCustom(){
+  const v=$('llmCustom').value.slice(0,4000);
+  await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({llm_custom_text:v})});
+  toast('brain instruction saved — appended to every gateway reply');
+}
 async function applyToken(){
   const cur=$('curTok').value, nt=$('newTok').value.trim();
   if(nt.length<8){toast('new token: min 8 chars');return}
