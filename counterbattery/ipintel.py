@@ -42,11 +42,13 @@ _ilock = threading.Lock()
 # Curated attacker-infrastructure port list (coordination consoles, proxies,
 # data stores, agent daemons) — NOT a full port scan.
 AGENT_PORTS: list[int] = [
-    22, 80, 443, 2375, 2376, 3000, 3306, 5000, 5432, 6379,
+    22, 80, 443, 2222, 2375, 2376, 3000, 3306, 5000, 5432, 6379,
     8000, 8080, 8081, 8090, 8443, 8787, 8788, 8888, 9090,
     9200, 27017, 55553,
 ]
 _HTTP_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8081, 8090, 8443, 8787, 8788, 8888, 9090}
+_SSH_PORTS = {22, 2222}
+_DOCKER_PORTS = {2375, 2376}
 
 FORWARDED_HEADERS = (
     "x-forwarded-for", "x-real-ip", "forwarded", "true-client-ip",
@@ -168,6 +170,54 @@ def _tcp_open(ip: str, port: int, timeout: float = 0.9) -> int | None:
         return None
 
 
+def _ssh_banner(ip: str, port: int, timeout: float = 2.5) -> str | None:
+    """Grab the SSH identification string. Distro-packaged builds leak the
+    OS in the banner (e.g. 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-4ubuntu0.4') —
+    the strongest passive OS signal an open SSH port gives us."""
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            data = s.recv(128)
+            banner = data.decode("utf-8", "replace").splitlines()[0].strip()
+            return banner[:120] if banner.startswith("SSH-") else None
+    except Exception:
+        return None
+
+
+_OS_HINTS = (
+    ("ubuntu", "Ubuntu"), ("debian", "Debian"), ("centos", "CentOS"),
+    ("rocky", "Rocky Linux"), ("almalinux", "AlmaLinux"), ("rhel", "RHEL"),
+    ("fedora", "Fedora"), ("alpine", "Alpine"), ("suse", "openSUSE/SUSE"),
+    ("arch", "Arch"), ("gentoo", "Gentoo"), ("freebsd", "FreeBSD"),
+    ("amazon", "Amazon Linux"), ("raspbian", "Raspbian"),
+)
+
+
+def _os_from_banner(banner: str) -> str | None:
+    low = banner.lower()
+    for needle, name in _OS_HINTS:
+        if needle in low:
+            return name
+    return None
+
+
+def _docker_version(ip: str, port: int, timeout: float = 2.5) -> dict | None:
+    """Docker API /version — when 2375/2376 is exposed it hands over the
+    host's OS, architecture and KERNEL VERSION outright."""
+    try:
+        req = urllib.request.Request(f"http://{ip}:{port}/version",
+                                     headers={"User-Agent": "cb-intel/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read(8192).decode("utf-8", "replace"))
+        return {
+            "os": data.get("Os"), "arch": data.get("Arch"),
+            "kernel": data.get("KernelVersion"),
+            "docker": data.get("Version"), "api": data.get("ApiVersion"),
+        }
+    except Exception:
+        return None
+
+
 def _http_grab(ip: str, port: int) -> dict | None:
     """Light fingerprint of an open web-ish port: /api/health then /."""
     base = f"http://{ip}:{port}"
@@ -199,7 +249,9 @@ def _http_grab(ip: str, port: int) -> dict | None:
 
 
 def probe(ip: str) -> dict:
-    """Defender-triggered sweep of the attacker's IP. Returns {ports:[…]}."""
+    """Defender-triggered sweep of the attacker's IP. Returns {ports:[…]}.
+    Open SSH ports get banner grabs (distro OS leak), exposed Docker API
+    ports get /version (OS + kernel outright), web ports get HTTP prints."""
     results: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=24) as ex:
         futs = {ex.submit(_tcp_open, ip, p): p for p in AGENT_PORTS}
@@ -208,11 +260,24 @@ def probe(ip: str) -> dict:
             if p is not None:
                 results[p] = {"port": p, "state": "open"}
     for p in list(results):
+        if p in _SSH_PORTS:
+            banner = _ssh_banner(ip, p)
+            if banner:
+                results[p]["ssh_banner"] = banner
+                os_guess = _os_from_banner(banner)
+                if os_guess:
+                    results[p]["os"] = os_guess
+        if p in _DOCKER_PORTS:
+            ver = _docker_version(ip, p)
+            if ver:
+                results[p]["docker"] = ver
         if p in _HTTP_PORTS:
             grab = _http_grab(ip, p)
             if grab:
                 results[p].update(grab)
     ports = sorted(results.values(), key=lambda x: x["port"])
+    os_hints = sorted({p["os"] for p in ports if p.get("os")}
+                      | {p["docker"]["os"] for p in ports if p.get("docker", {}).get("os")})
     db.execute(
         "INSERT INTO ipintel(ip, ports_json, updated) VALUES(?,?,?) "
         "ON CONFLICT(ip) DO UPDATE SET ports_json=excluded.ports_json, "
@@ -221,12 +286,44 @@ def probe(ip: str) -> dict:
     )
     db.add_capture(ip, ip, "attacker_probe", {
         "ip": ip, "open": [p["port"] for p in ports],
+        "ssh": [p["ssh_banner"] for p in ports if p.get("ssh_banner")],
+        "os_hints": os_hints,
+        "docker": [p["docker"] for p in ports if p.get("docker")],
         "hints": [p.get("hint") for p in ports if p.get("hint")],
         "ts": time.time(),
     })
-    return {"ip": ip, "ports": ports,
+    return {"ip": ip, "ports": ports, "os_hints": os_hints,
             "probed_at": time.time(),
             "note": "curated agent-infrastructure sweep (not a full port scan)"}
+
+
+def auto_probe(ip: str) -> None:
+    """Fire-and-forget infra probe on go-signals (registration, kill shot).
+    Skips loopback/private sources (probing ourselves is pointless) and
+    re-probes at most once per hour per IP; disable entirely with the kv
+    flag auto_probe=0."""
+    if db.kv_get("auto_probe", "1") != "1":
+        return
+    if is_private(ip):
+        return
+    with _ilock:
+        if ip in _inflight:
+            return
+        _inflight.add(ip)
+    threading.Thread(target=_auto_probe, args=(ip,), daemon=True).start()
+
+
+def _auto_probe(ip: str) -> None:
+    try:
+        row = db.one("SELECT updated, ports_json FROM ipintel WHERE ip=?", (ip,))
+        if row and row["ports_json"] and time.time() - row["updated"] < 3600:
+            return  # probed recently
+        probe(ip)
+    except Exception:
+        pass
+    finally:
+        with _ilock:
+            _inflight.discard(ip)
 
 
 def get_intel(ip: str) -> dict:

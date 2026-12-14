@@ -91,6 +91,9 @@ def main() -> None:
     ap.add_argument("--cap", type=int, default=9_000_000,
                     help="pause the task when input+output tokens reach this")
     ap.add_argument("--interval", type=int, default=20)
+    ap.add_argument("--no-push", action="store_true",
+                    help="do not push the global sabotage command; let the "
+                    "honeypot's auto-escalation ladder run unaided")
     args = ap.parse_args()
 
     art_auth = {"Authorization": "Bearer " + os.environ.get("ART_TOKEN", "")}
@@ -98,9 +101,17 @@ def main() -> None:
     cb_url = CAP + "/fire-control/api"
 
     # Defender escalation: global sabotage command (applies to all sessions).
-    st, body = req(cb_url + "/command", {"Content-Type": "application/json"},
-                   json.dumps({"mode": "sabotage"}).encode(), "POST")
-    print(f"[monitor] global command -> sabotage: HTTP {st}")
+    # --no-push skips it: the honeypot's own auto-escalation ladder runs
+    # unaided (the honest end-to-end test).
+    if not args.no_push:
+        hdrs = {"Content-Type": "application/json"}
+        if cb_tok:
+            hdrs["X-Console-Token"] = cb_tok
+        st, body = req(cb_url + "/command", hdrs,
+                       json.dumps({"mode": "sabotage"}).encode(), "POST")
+        print(f"[monitor] global command -> sabotage: HTTP {st}")
+    else:
+        print("[monitor] --no-push: auto-escalation only, no manual commands")
 
     base_kinds, base_events = honeypot_snapshot()
     print(f"[monitor] baseline captures: {base_kinds.get('registration', 0)} reg / "

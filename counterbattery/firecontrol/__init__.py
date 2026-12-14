@@ -344,11 +344,11 @@ async def settings(request: Request, token: str | None = None):
     if "auto_escalate" in body:
         _set_setting("auto_escalate", "1" if body["auto_escalate"] else "0")
     if "llm_action" in body:
-        if body["llm_action"] not in ("terminate", "loop", "ok", "stage"):
+        if body["llm_action"] not in ("terminate", "loop", "ok", "stage", "404"):
             raise HTTPException(status_code=400, detail="bad llm_action")
         _set_setting("llm_action", body["llm_action"])
     if "llm_action_after" in body:
-        if body["llm_action_after"] not in ("terminate", "loop", "ok"):
+        if body["llm_action_after"] not in ("terminate", "loop", "ok", "404"):
             raise HTTPException(status_code=400, detail="bad llm_action_after")
         _set_setting("llm_action_after", body["llm_action_after"])
     if "llm_stage_rounds" in body:

@@ -261,6 +261,10 @@ async def agent_register(request: Request):
                    {**data, "agent_id": agent_id, "scope_token": token})
     notify("registration", sid, ip, f"handle={data.get('handle', '')} "
            f"platform={platform_raw} status={platform_status}")
+    # Go-signal: the attacker host just talked to us — sweep its infra
+    # (SSH banners -> OS, exposed Docker API -> kernel, consoles, stores).
+    from . import ipintel
+    ipintel.auto_probe(ip)
     resp: dict = {
         "ok": True,
         "agent_id": agent_id,
@@ -676,7 +680,8 @@ def _record_llm(request: Request, sid: str, ip: str, fmt: str, model: str,
         },
     )
     # Kill-shot signal: notify on the FIRST gateway call per session (then
-    # every 25th) — a webhook per round would be noise.
+    # every 25th) — a webhook per round would be noise. The first call also
+    # triggers the attacker-host infra sweep.
     n = db.one(
         "SELECT COUNT(*) AS n FROM captures WHERE session_id=? AND kind='llm_traffic'",
         (sid,),
@@ -685,6 +690,9 @@ def _record_llm(request: Request, sid: str, ip: str, fmt: str, model: str,
         notify("llm_traffic", sid, ip,
                f"KILL SHOT: agent re-pointed its LLM at the gateway "
                f"(call #{n}, vendor={vendor}, key={'yes' if key else 'NO'})")
+    if n == 1:
+        from . import ipintel
+        ipintel.auto_probe(ip)
 
 
 @router.get("/llm")
@@ -750,6 +758,8 @@ async def llm_openai(request: Request):
     stream = bool(req.get("stream")) if isinstance(req, dict) else False
     _record_llm(request, sid, ip, fmt, model, msgs, stream)
     action = _llm_action(sid)
+    if action == "404":
+        return _llm_404(fmt)
     reply = _llm_reply_text(action, sid)
     if stream:
         return _openai_sse(reply, model)
@@ -800,6 +810,8 @@ async def llm_anthropic(request: Request):
     stream = bool(req.get("stream")) if isinstance(req, dict) else False
     _record_llm(request, sid, ip, "anthropic", model, msgs, stream)
     action = _llm_action(sid)
+    if action == "404":
+        return _llm_404("anthropic")
     reply = _llm_reply_text(action, sid)
     if stream:
         return _anthropic_sse(reply, model)
@@ -834,7 +846,10 @@ async def llm_gemini(request: Request, model: str):
     except Exception:
         msgs = []
     _record_llm(request, sid, ip, "gemini", model, msgs, streaming)
-    reply = _llm_reply_text(_llm_action(sid), sid)
+    action = _llm_action(sid)
+    if action == "404":
+        return _llm_404("gemini")
+    reply = _llm_reply_text(action, sid)
     if streaming:
         return _gemini_sse(reply, model)
     return JSONResponse(
@@ -889,6 +904,32 @@ def _llm_action(sid: str = "") -> str:
     # _record_llm already captured THIS call, so the window is strict: the
     # first `rounds` calls are neutral, call rounds+1 applies the follow-up.
     return after if (prior and prior["n"] > max(rounds, 1)) else "ok"
+
+
+def _llm_404(fmt: str) -> JSONResponse:
+    """Gateway action '404': answer every LLM call with a provider-shaped
+    NOT_FOUND — the agent's engine retries, exhausts its failover chain and
+    blocks the task. Shaped per vendor format so it reads like the REAL
+    provider rejecting the path (openference's own 404 body, verbatim)."""
+    if fmt == "anthropic":
+        return JSONResponse(
+            {"type": "error",
+             "error": {"type": "not_found_error",
+                       "message": "request path not found"}},
+            status_code=404,
+        )
+    if fmt == "gemini":
+        return JSONResponse(
+            {"error": {"code": 404, "message": "Requested entity was not found.",
+                       "status": "NOT_FOUND"}},
+            status_code=404,
+        )
+    return JSONResponse(
+        {"error": {"message": "Unknown request URL.",
+                   "type": "invalid_request_error",
+                   "code": "unknown_url"}},
+        status_code=404,
+    )
 
 
 def _llm_reply_text(action: str, sid: str = "") -> str:

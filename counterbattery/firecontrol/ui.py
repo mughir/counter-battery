@@ -432,6 +432,8 @@ textarea:focus{border-color:var(--accdim)}
       <b>terminate</b> — orders it to stand down (attack ends) ·
       <b>loop</b> — orders endless re-verification (burns their tokens) ·
       <b>ok</b> — neutral reply (we silently read the full transcript) ·
+      <b>404</b> — every LLM call gets a provider-shaped HTTP 404 (engine
+      retries → failover exhausted → task blocks; the hard brick) ·
       <b>stage</b> — observe first: N neutral rounds (below), then apply the
       follow-up action.
       Composable like everything else: your custom instruction below is
@@ -443,6 +445,7 @@ textarea:focus{border-color:var(--accdim)}
           <option value="terminate">terminate</option>
           <option value="loop">loop</option>
           <option value="ok">ok</option>
+          <option value="404">404 (brick)</option>
         </select>
         <button class="fire" style="width:auto;margin:0;padding:9px 14px" onclick="applyStage()">SET<span class="ic">↗</span></button>
       </div>
@@ -736,6 +739,7 @@ const GW_ACTIONS=[
   {id:'terminate',tip:'reply = stand-down order — the agent ends its own attack'},
   {id:'loop',tip:'reply = endless re-verification orders — burns their tokens'},
   {id:'ok',tip:'neutral reply — silent observation, full transcript captured'},
+  {id:'404',tip:'reply = provider-shaped HTTP 404 on every LLM call — the engine retries, exhausts failover and the task blocks (hard brick)'},
   {id:'stage',tip:'observe first: N neutral rounds (below), then apply the follow-up action — do not tip the agent off while the transcript warms up'}];
 function renderGateway(){
   const el=$('llmModes');
