@@ -414,7 +414,7 @@ textarea:focus{border-color:var(--accdim)}
       <div class="modedesc">The agent's decisions come from an LLM API. If the
       <b>llm-gateway payload</b> convinces it to re-point that API at us,
       every "thought" it has flows through this honeypot — and it waits for
-      us to answer. This picks the reply we send as its brain:
+      us to answer. There are exactly three possible replies:
       <b>terminate</b> — orders it to stand down (attack ends) ·
       <b>loop</b> — orders endless re-verification (burns their tokens) ·
       <b>ok</b> — neutral reply (we silently read the full transcript).
@@ -689,6 +689,25 @@ function stackHTML(container){
     <input type="checkbox" data-pid="${esc(p.pid)}">
     <span><span class="nm">${esc(p.name)}</span><div class="ds">${esc(p.desc.slice(0,96))}…</div></span></label>`).join('');
 }
+const GW_ACTIONS=[
+  {id:'terminate',tip:'reply = stand-down order — the agent ends its own attack'},
+  {id:'loop',tip:'reply = endless re-verification orders — burns their tokens'},
+  {id:'ok',tip:'neutral reply — silent observation, full transcript captured'}];
+function renderGateway(){
+  const el=$('llmModes');
+  el.dataset.mode=el.dataset.mode||'terminate';
+  el.innerHTML=GW_ACTIONS.map(a=>`<button data-m="${a.id}" title="${esc(a.tip)}">${a.id}</button>`).join('');
+  el.querySelectorAll('button').forEach(b=>b.addEventListener('click',async()=>{
+    el.dataset.mode=b.dataset.m;paintGw();
+    await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({llm_action:b.dataset.m})});
+    toast('gateway reply: '+b.dataset.m);
+  }));
+  paintGw();
+}
+function paintGw(){
+  const el=$('llmModes');
+  el.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===el.dataset.mode));
+}
 function renderModes(id,descId,onpick){
   const el=$(id);
   el.innerHTML=MODES.map(m=>`<button data-m="${m}" title="${esc(META?.modes?.[m]||'')}">${m}</button>`).join('');
@@ -751,6 +770,7 @@ async function refresh(){
   diffRail();bulkUI();
   $('autoEsc').checked=st.auto_escalate==='1';
   if($('llmCustom') && document.activeElement!==$('llmCustom') && $('llmCustom').value==='') $('llmCustom').value=st.llm_custom_text||'';
+  if($('llmModes')){ $('llmModes').dataset.mode=st.llm_action||'terminate'; paintGw(); }
   const warn=$('escWarn');
   if(warn)warn.style.display=(st.auto_escalate==='1'&&(st.global_mode&&st.global_mode!=='bait'))?'block':'none';
   const ts=$('tokStatus');
@@ -798,13 +818,7 @@ async function boot(){
   stackHTML('payloadList');stackHTML('gPayloadList');
   renderModes('pmodes','modeDesc',pickMode);
   renderModes('modes','gModeDesc',pickMode);
-  renderModes('llmModes',null,async(el,m)=>{
-    el.dataset.mode=m;paintModes(el,null);
-    const val=m==='terminate'?'terminate':m==='loop'?'loop':'ok';
-    await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({llm_action:val})});
-    toast('gateway action: '+val);
-  });
-  $('llmModes').dataset.mode='terminate';paintModes($('llmModes'),null);
+  renderGateway();
   await refresh();
   if(!window._cbTimers){
     window._cbTimers=1;
