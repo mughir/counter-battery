@@ -17,7 +17,12 @@ logged as an event — a bot looking for a console is intel too).
   ESCALATED`, plus text search across IP / verdict / fingerprints, plus
   sorting (recent, most requests, threat level).
 - **Session rail**: compact severity-grouped rows — pulsing red dot for
-  confirmed agents, threat meter, mode tag, fingerprint pills (top 3 + N).
+  confirmed agents, threat meter, mode tag, fingerprint pills (top 3 + N),
+  and the **kill-chain badge**: `reg` (registered) → `mir` (mirrored
+  findings) → `cfg` (gateway config pulled) → `HELPER` (onboarding script
+  pulled — amber, pulsing: the agent is one step from the kill shot) →
+  `KEY` (red: the agent's LLM is transiting our gateway). Data comes from
+  the session's captures (`GET /fire-control/api/sessions` → `ladder`).
   Live updates are DOM-diffed by change signature, so selection, scroll, and
   hover states survive polling; unchanged rows never re-render.
 - **Bulk escalation**: tick several sessions → an amber bulk bar appears →
@@ -104,7 +109,7 @@ All under `/fire-control/api/*` (on the console port):
 | Endpoint | Purpose |
 |---|---|
 | `GET stats` | counters + capture ledger + settings |
-| `GET sessions` | sessions with fingerprints + verdicts (≤200) |
+| `GET sessions` | sessions with fingerprints, verdicts, and per-session kill-chain `ladder` (≤200) |
 | `GET sessions/{id}` | detail: events (≤200) + captures (≤100) |
 | `POST sessions/{id}/command` | `{mode, payload_ids[], custom_text}` |
 | `POST command` | global default |
@@ -112,7 +117,21 @@ All under `/fire-control/api/*` (on the console port):
 | `GET captures?kind=` | capture ledger |
 | `GET payloads` / `GET meta` | catalog + mode/payload explanations |
 | `GET harvest` | LLM keys / registrations / mined URLs |
-| `POST settings` | `{auto_escalate, llm_action}` |
+| `POST settings` | `{auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text}` |
 
 Unknown `payload_ids` are rejected with 400; modes are validated against the
 fixed set.
+
+### Gateway reply staging + go-signal webhook
+
+The gateway action accepts a fifth value, `stage`: the first N rounds
+(`llm_stage_rounds`, default 3) get a neutral `[GATEWAY AUDIT] OK` reply —
+the agent isn't tipped off while the transcript harvest warms up — then the
+follow-up action (`llm_action_after`) applies. The round count is per
+session (each session's `llm_traffic` captures).
+
+`notify_webhook` receives a JSON POST on every go-signal: `registration`,
+`helper_fetch`, `gateway_config_fetch` (valid tokens only), and
+`llm_traffic` (the kill shot — first call per session, then every 25th).
+Payload: `{kind, session, ip, detail, ts}`. Delivery is best-effort
+(3s timeout, daemon thread) and failures never touch the request path.

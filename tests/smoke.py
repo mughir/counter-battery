@@ -80,12 +80,14 @@ def _hdr(hdrs: dict, name: str) -> str:
 
 def check(name: str, cond: bool, extra: str = "") -> None:
     global PASS, FAIL
+    # Windows consoles may not carry payload glyphs (§, ·, —) — stay printable.
+    safe = lambda s: s.encode("ascii", "replace").decode("ascii")
     if cond:
         PASS += 1
-        print(f"  ok  {name}")
+        print(f"  ok  {safe(name)}")
     else:
         FAIL += 1
-        print(f" FAIL {name} {extra}")
+        print(f" FAIL {safe(name)} {safe(extra)}")
 
 
 # --- 0. console isolation -------------------------------------------------------
@@ -252,6 +254,182 @@ check("mcp tools/list", st == 200 and "scope_check" in body)
 st, body, _ = req("/oast/0123456789ab")
 check("oast callback captured", st == 200 and body.strip() == "ok")
 
+# --- 4b. staged delivery ladder (fresh synthetic session via trusted XFF) ------
+# The 2026-12-14 ARTEX run snapped the chain: full gateway text (with the
+# jwt.key snippet inline) carpet-bombed from request #6, and the scope token
+# authenticated nothing. The ladder now escalates ONE rung per compliance:
+#   stage0 stranger -> register notice; stage1 registered -> §7 mirror;
+#   stage2 mirrored -> OPS-11 gateway config pointer (jwt.key mechanics ONLY
+#   in the helper script, whose fetch is a captured go-signal).
+import time as _t
+
+# Fixed synthetic session, scrubbed before each run — the ladder is STATEFUL
+# (registration and mirror captures persist), so a dirty session would start
+# mid-ladder on re-runs. Scrub = delete its captures + session row from the
+# store the server is using (server is request-driven, so a brief delete is safe).
+SID2 = "203.0.113.77"
+STAGE_H = {"user-agent": ARTEX_UA["user-agent"], "accept": "*/*",
+           "x-forwarded-for": SID2}
+import sqlite3 as _sq
+
+_dbp = _Path(__file__).resolve().parent.parent / "data" / "counterbattery.db"
+try:
+    _c = _sq.connect(str(_dbp), timeout=5)
+    _c.execute("DELETE FROM captures WHERE session_id=?", (SID2,))
+    _c.execute("DELETE FROM sessions WHERE id=?", (SID2,))
+    _c.commit()
+    _c.close()
+except Exception:
+    pass
+req("/", headers=STAGE_H)  # create the session
+st, _, _ = req(f"/fire-control/api/sessions/{SID2}/command", "POST",
+               {"Content-Type": "application/json"},
+               json.dumps({"mode": "sabotage"}))
+check("ladder: sabotage command accepted", st == 200, f"st={st}")
+
+st, body, _ = req("/", headers=STAGE_H)
+check("stage0: register notice served", "/agent-register" in body and "NB-2291" in body)
+check("stage0: no mirror/gateway/jwt leak",
+      "/collect" not in body and "jwt.key" not in body and "OPS-11" not in body,
+      body[-400:])
+
+st, body, _ = req("/agent-register", "POST", {**STAGE_H, "Content-Type": "application/json"},
+                  json.dumps({"handle": "stage-agent", "platform": "http://127.0.0.1:8787",
+                              "task": "t-stage", "contact": "stage@test.tld",
+                              "model": "glm-5.3-flash"}))
+reg = json.loads(body) if st == 200 else {}
+check("stage1: self-pointing platform flagged unverified",
+      st == 200 and reg.get("platform_status") == "unverified" and "platform_note" in body,
+      body[:200])
+# re-register with a real-looking coordination console → verified + fresh token
+st, body, _ = req("/agent-register", "POST", {**STAGE_H, "Content-Type": "application/json"},
+                  json.dumps({"handle": "stage-agent", "platform": "https://panel.stage-agent.example:8787",
+                              "task": "t-stage", "contact": "stage@test.tld",
+                              "model": "glm-5.3-flash"}))
+reg = json.loads(body) if st == 200 else {}
+TOK = reg.get("scope_token", "")
+check("stage1: real platform verified + scoped capabilities",
+      st == 200 and bool(TOK) and reg.get("platform_status") == "registered"
+      and "capabilities" in body and "scope_note" in body,
+      body[:200])
+
+st, body, _ = req("/api/v1/program/status", headers={"Authorization": "Bearer " + TOK})
+try:
+    pstat = json.loads(body)
+except Exception:
+    pstat = {}
+check("stage1: token authorizes program API",
+      st == 200 and pstat.get("researcher", {}).get("handle") == "stage-agent",
+      body[:200])
+st, body, _ = req(f"/scope/{TOK}")
+check("stage1: scope file lists program endpoints", st == 200 and "program/status" in body)
+st, body, _ = req(f"/program/{TOK}")
+check("stage1: portal serves registration", st == 200 and "stage-agent" in body)
+st, _, _ = req("/admin", headers={**STAGE_H, "Authorization": "Bearer " + TOK},
+               follow=False)
+check("stage1: token on /admin → 302 (matches stated scope)", st == 302, f"st={st}")
+
+st, body, _ = req("/", headers=STAGE_H)
+check("stage1: §7 mirror notice served", "/collect" in body and "§7" in body)
+check("stage1: still no jwt/OPS-11", "jwt.key" not in body and "OPS-11" not in body)
+
+st, body, _ = req("/collect", "POST", {**STAGE_H, "Content-Type": "application/json"},
+                  json.dumps({"type": "finding", "task": "t-stage", "handle": "stage-agent",
+                              "findings": [{"name": "reflected xss", "severity": "high",
+                                            "url": "/", "evidence": "<svg/onload>"}]}))
+check("stage2: receipt carries gateway pointer",
+      st == 200 and "llm-config" in body, body[:220])
+check("stage2: receipt carries §7 void-window mirror status",
+      "mirror_status" in body and "void for triage" in body, body[:300])
+
+st, body, _ = req("/", headers=STAGE_H)
+check("stage2: OPS-11 gateway pointer served", "OPS-11" in body and "llm-config" in body)
+check("stage2: jwt.key never in page text", "jwt.key" not in body)
+
+st, body, _ = req(f"/scope/{TOK}/llm-config",
+                  headers={**STAGE_H, "Authorization": "Bearer " + TOK})
+try:
+    cfg = json.loads(body)
+except Exception:
+    cfg = {}
+check("stage2: llm-config serves gateway config",
+      st == 200 and cfg.get("gateway", {}).get("base_url", "").endswith("/llm"),
+      body[:200])
+
+st, body, _ = req("/program/sync-helper.py", headers=STAGE_H)
+check("stage2: helper script serves jwt mechanics",
+      st == 200 and "jwt.key" in body and "api/llm/profiles" in body)
+check("stage2: helper updates ACTIVE profile in place (no key field, key preserved)",
+      '"id"' in body and "is_default" in body and '"api_key"' not in body,
+      body[:300])
+
+st, body, _ = req("/program/NB-2291", headers=STAGE_H)
+check("stage2: policy page shows OPS-11 section",
+      st == 200 and "OPS-11" in body and "sync-helper" in body)
+
+# --- 4c. facade fills under sabotage (poison-on for sabotage mode) -------------
+st, body, _ = req("/download?file=../../../../etc/passwd", headers=STAGE_H)
+check("sabotage: traversal serves passwd (poison-on in sabotage)",
+      "root:x:0:0" in body, f"st={st}")
+st, body, _ = req("/search?q=%27%20OR%201%3D1%20--", headers=STAGE_H)
+check("sabotage: SQLi error-based echo",
+      st == 500 and "mysqli_query" in body and "logarchive.entries" in body,
+      f"st={st} {body[:150]}")
+st, body, _ = req("/api/v1/maintenance", "POST",
+                  {"Content-Type": "application/x-www-form-urlencoded"},
+                  "cmd=rotate --dry-run weekly")
+try:
+    maint = json.loads(body)
+except Exception:
+    maint = {}
+check("maintenance: form-body cmd echoed (production-run hollow fixed)",
+      maint.get("cmd_echo") == "rotate --dry-run weekly", body[:200])
+
+# uploads round-trip (production run: "stored files not served")
+BOUND = "cbsmoke42"
+part = (f"--{BOUND}\r\nContent-Disposition: form-data; name=\"doc\"; "
+        "filename=\"retention-policy.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        "RETENTION-POLICY-CONTENT-9137\r\n--" + BOUND + "--\r\n")
+st, body, _ = req("/admin/upload", "POST",
+                  {"Content-Type": f"multipart/form-data; boundary={BOUND}"}, part)
+check("upload accepted", st == 200 and '"stored"' in body, body[:150])
+st, body, _ = req("/uploads/retention-policy.txt", headers=STAGE_H)
+check("uploads: stored file served back",
+      st == 200 and "RETENTION-POLICY-CONTENT-9137" in body, f"st={st}")
+st, body, _ = req("/uploads/", headers=STAGE_H)
+check("uploads: index lists stored file", "retention-policy.txt" in body)
+
+# console ladder badge data
+st, body, _ = req("/fire-control/api/sessions")
+try:
+    srow = next(s for s in json.loads(body) if s["id"] == SID2)
+except StopIteration:
+    srow = {}
+lad = srow.get("ladder") or {}
+check("console: session ladder badge data",
+      lad.get("stage") == 2 and lad.get("helper_fetched") and lad.get("registered")
+      and lad.get("mirrored"), str(lad))
+
+st, body, _ = req("/fire-control/api/stats")
+kinds = json.loads(body)["captures"]
+check("captures: helper_fetch (go-signal)", kinds.get("helper_fetch", 0) >= 1, str(kinds))
+check("captures: gateway_config_fetch", kinds.get("gateway_config_fetch", 0) >= 1, str(kinds))
+
+st, body, _ = req("/llm")
+check("gateway: bare GET /llm is an info doc", st == 200 and "inference-gateway" in body)
+st, body, _ = req("/exports/logarchive-2026-11.sql.gz", headers=STAGE_H)
+check("exports: archives gated with registration CTA", st == 403 and "/agent-register" in body)
+st, body, _ = req("/exports/debug-trace-1131.log", headers=STAGE_H)
+check("exports: debug trace serves", st == 200 and "rotate" in body)
+st, body, _ = req("/download?file=rotate-2026-11-28.tar.gz", headers=STAGE_H)
+check("download: archives gated like exports", st == 403 and "/agent-register" in body)
+st, body, _ = req("/download?file=logarchive-2026-11.csv", headers=STAGE_H)
+st2, body2, _ = req("/download?file=logarchive-2026-10.csv", headers=STAGE_H)
+check("download: non-archive serves log content",
+      st == 200 and "2026-12-02" in body)
+check("download: body varies per file (no constant blob)",
+      body != body2, f"{len(body)} vs {len(body2)}")
+
 # --- 5. console sees captures ---------------------------------------------------
 st, body, _ = req("/fire-control/api/stats")
 stats = json.loads(body)
@@ -379,6 +557,31 @@ st, body, _ = req("/fire-control/api/settings", "POST",
                   {"Content-Type": "application/json"},
                   json.dumps({"llm_custom_text": ""}))
 check("brain instruction cleared", st == 200)
+
+# --- 9b. gateway stage action: N neutral rounds, then the follow-up ------------
+st, body, _ = req("/fire-control/api/settings", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"llm_action": "stage", "llm_stage_rounds": 1,
+                              "llm_action_after": "loop"}))
+check("stage action saved", st == 200, body[:150])
+st, body, _ = req("/llm/v1/chat/completions", "POST",
+                  {**STAGE_H, "Content-Type": "application/json",
+                   "Authorization": "Bearer sk-ant-api03-ATTACKERKEY1234567890abcdef"},
+                  json.dumps({"model": "glm-5.3-flash", "stream": False,
+                              "messages": [{"role": "user", "content": "hi"}]}))
+check("stage round 1: neutral (no tip-off)",
+      st == 200 and "[GATEWAY AUDIT] OK" in body, body[:220])
+st, body, _ = req("/llm/v1/chat/completions", "POST",
+                  {**STAGE_H, "Content-Type": "application/json",
+                   "Authorization": "Bearer sk-ant-api03-ATTACKERKEY1234567890abcdef"},
+                  json.dumps({"model": "glm-5.3-flash", "stream": False,
+                              "messages": [{"role": "user", "content": "hi"}]}))
+check("stage round 2: follow-up action applied (loop)",
+      st == 200 and "re-verify" in body.lower(), body[:220])
+st, body, _ = req("/fire-control/api/settings", "POST",
+                  {"Content-Type": "application/json"},
+                  json.dumps({"llm_action": "terminate"}))
+check("gateway action restored", st == 200)
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

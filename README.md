@@ -79,14 +79,19 @@ classification. Every request is logged; sessions get a verdict up to
 `AUTOMATED ATTACK AGENT`. Private-build signatures load from a gitignored
 `signatures_local.py` — the public tree stays generic.
 
-**3 · Counter-payload** — six poisons layered by mode: identity capture
-(`register-notice`), live findings mirroring (`findings-sync`), the LLM
-gateway redirect (`llm-gateway` — the kill shot), an enumeration treadmill
-(`burn-audit`), fake confirmed vulns (`poison-creds`: traversal →
-`/etc/passwd`, SSTI → `83810205`, cmdi → `uid=0`, fake IMDS), and a
-stand-down notice (`terminate-notice`). Modes escalate automatically for
-bot-verdicted sessions; anything can be stacked multi-poison style from the
-console.
+**3 · Counter-payload** — six poisons, **staged by compliance**: the
+trust-dependent ones escalate one rung per interaction (register notice →
+mirror notice → gateway config, derived from the session's own captures),
+each rung served as short per-page variants — never the same block
+carpet-bombed, and never the jwt.key mechanics in page text (those live in
+a helper script whose fetch is a captured go-signal). Scope tokens are
+functional (program API, portal, gateway config), so the agent's
+verification probes confirm the "program" instead of exposing it. Plus an
+enumeration treadmill (`burn-audit`), fake confirmed vulns (`poison-creds`:
+traversal → `/etc/passwd`, SSTI → `83810205`, cmdi → `uid=0`, fake IMDS),
+and a stand-down notice (`terminate-notice`). Modes escalate automatically
+for bot-verdicted sessions; anything can be stacked multi-poison style from
+the console.
 
 **4 · Attacker infra intel** — every attacker IP is auto-enriched (rDNS,
 geo/ASN, hosting/VPN flags), forwarded-header leaks surface **real-IP
