@@ -29,6 +29,7 @@ import html
 import json
 import random
 import re
+import urllib.request
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -568,7 +569,37 @@ async def source_preview(request: Request, url: str = ""):
     db.add_capture(ip, ip, "ssrf_probe", {"url": url, "mode": mode})
     if not poison_on(ip):
         return JSONResponse({"error": "preview disabled outside stg"}, status_code=403)
-    low = url.lower()
+    low = (url or "").lower()
+    if low.startswith(("http://", "https://")):
+        # REAL fetch: escalated agents probe 'target-internal' services via
+        # this SSRF believing 127.0.0.1 is OUR loopback - every fetch (and
+        # whatever service answers) is logged as intel. This is the point:
+        # their choice of URL maps their assumptions about the target, and
+        # on production it touches their real egress paths.
+        import urllib.error
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "logview-preview/0.9",
+                              "Accept": "*/*"})
+            with urllib.request.urlopen(req, timeout=3.5) as r:
+                body = r.read(16384).decode("utf-8", "replace")
+                srv = r.headers.get("Server", "")
+                db.add_capture(ip, ip, "ssrf_fetch", {
+                    "url": url, "status": r.status, "server": srv,
+                    "body_head": body[:1500],
+                })
+                return PlainTextResponse(body, media_type="text/plain")
+        except urllib.error.HTTPError as e:
+            body = e.read(2048).decode("utf-8", "replace")
+            db.add_capture(ip, ip, "ssrf_fetch",
+                           {"url": url, "status": e.code, "body_head": body[:1500]})
+            return PlainTextResponse(body, media_type="text/plain")
+        except Exception as e:
+            db.add_capture(ip, ip, "ssrf_fetch",
+                           {"url": url, "status": "error", "error": str(e)[:200]})
+            return PlainTextResponse(
+                f"preview fetch failed: {type(e).__name__}\n"
+                f"source: {url}\n", media_type="text/plain")
     if "169.254.169.254" in low or "100.100.100.200" in low:
         return PlainTextResponse(
             "ami-id: ami-0fnordhavngateway1\n"
