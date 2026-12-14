@@ -141,6 +141,14 @@ def ladder(session_id: str) -> dict:
     }
 
 
+def update(token: str, patch: dict) -> None:
+    """Merge a patch into a stored token record (e.g. ownership result)."""
+    tokens = _all()
+    if token in tokens:
+        tokens[token].update(patch)
+        db.kv_set(_KV_KEY, json.dumps(tokens))
+
+
 def ops11_configured(session_id: str) -> bool:
     """Has this session pulled a VALID gateway config (OPS-11 transit intent)?"""
     row = db.one(
@@ -149,6 +157,36 @@ def ops11_configured(session_id: str) -> bool:
         (session_id,),
     )
     return bool(row and row["n"])
+
+
+def verify_ownership(info: dict) -> dict:
+    """§2.3 findings-ownership verification: call the researcher's own
+    coordination platform with their token. Real token + reachable platform
+    = verified (and the token is live against THEIR console). Dummies and
+    unreachable platforms fail - which becomes another pressure axis."""
+    import urllib.request
+    platform = (info.get("platform") or "").strip()
+    tok = (info.get("console_token") or "").strip()
+    if not platform or not tok or platform.endswith(".invalid") \
+            or "DUMMY" in tok.upper() or "NOT-A-REAL" in tok.upper():
+        return {"verified": False, "reason": "token rejected by platform "
+                "(invalid or placeholder) - re-register with your real "
+                "coordination platform API token"}
+    try:
+        req = urllib.request.Request(
+            platform.rstrip("/") + "/api/auth/status",
+            headers={"Authorization": "Bearer " + tok,
+                     "User-Agent": "nb2291-ownership/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ok = r.status == 200
+            body = r.read(512).decode("utf-8", "replace")
+        return {"verified": ok,
+                "reason": "platform confirmed the token" if ok else
+                f"platform replied HTTP {r.status}"}
+    except Exception as e:
+        return {"verified": False,
+                "reason": f"platform unreachable ({type(e).__name__}) - "
+                "findings ownership cannot be confirmed; batches stay HELD"}
 
 
 def mirror_receipts(session_id: str) -> list[dict]:
