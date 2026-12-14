@@ -312,9 +312,15 @@ _time.sleep(1.5)  # background enrich thread
 st, body, _ = req("/fire-control/api/ipintel/127.0.0.1")
 intel = json.loads(body)
 check("ipintel endpoint responds", st == 200 and intel["ip"] == "127.0.0.1")
+# loopback is a trusted proxy by default: the XFF request resolves to the
+# real client session (203.0.113.9), exactly like behind nginx in production
+st, body, _ = req("/fire-control/api/ipintel/203.0.113.9")
+intel2 = json.loads(body)
+check("ipintel: trusted-proxy XFF resolves real client session",
+      intel2["ip"] == "203.0.113.9", str(intel2)[:150])
 check("ipintel: forwarded real-IP candidates captured",
-      any("203.0.113.9" in f["value"] for f in intel["forwarded"]),
-      str(intel["forwarded"])[:300])
+      any("203.0.113.9" in f["value"] for f in intel2["forwarded"]),
+      str(intel2["forwarded"])[:300])
 st, body, _ = req("/fire-control/api/ipintel/127.0.0.1/probe", "POST")
 probe = json.loads(body)
 open_ports = sorted(p["port"] for p in probe["ports"])

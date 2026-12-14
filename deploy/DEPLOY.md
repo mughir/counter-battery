@@ -1,0 +1,88 @@
+# Production deployment — your-bait-domain.example
+
+Two hostnames on one box, fronted by nginx with TLS:
+
+| Hostname | Serves | Upstream | Exposure |
+|---|---|---|---|
+| `log-db.your-bait-domain.example` | **bait surface** (the fiction agents attack) | `127.0.0.1:8081` | public — this is what you scope in the attacking agent |
+| `fire-control.your-bait-domain.example` | **Fire Control console** | `127.0.0.1:9090` (loopback-only bind) | private — token-gated, optionally IP-allowlisted |
+
+The console is **never reachable via the bait hostname** (separate vhosts) and
+the bait never exposes console paths (generic 404). One process
+(`python -m counterbattery`) runs both servers.
+
+## Prerequisites
+
+- A server (Ubuntu/Debian) with `your-bait-domain.example` DNS zone access
+- **DNS records** (create at your registrar before certbot):
+  ```
+  log-db        A    <server IPv4>
+  fire-control  A    <server IPv4>
+  ```
+- Ports 80/443 open; **8081/9090 must stay firewalled** — only nginx talks to
+  them, on loopback.
+
+## Deploy
+
+```bash
+# on the server
+git clone https://github.com/YOUR-GH-HANDLE/counter-battery /opt/counter-battery
+cd /opt/counter-battery
+bash deploy/deploy.sh
+```
+
+The script: installs nginx/certbot, creates a system user, builds the venv,
+**generates a random console token** into `/opt/counter-battery/.env`
+(prints it once — store it), installs the systemd service (hardened:
+read-only filesystem except `data/` and `.env`), and enables both nginx
+vhosts. Finish with the printed NEXT STEPS: DNS, `certbot --nginx`, unlock
+the console.
+
+## Configuration on the server
+
+`/opt/counter-battery/.env` (modeled on `.env.example`):
+
+```ini
+CB_CONSOLE_TOKEN=<generated>      # rotate anytime: CONTROL view → Console access
+CB_CONSOLE_BIND=127.0.0.1         # keep loopback — nginx fronts it
+CB_CONSOLE_PORT=9090
+CB_CONSOLE_ALLOW=203.0.113.7      # optional: your IP, hides console at nginx level
+CB_IPINTEL_EXTERNAL=1             # geo/ASN enrichment (third-party lookup)
+CB_TRUSTED_PROXIES=127.0.0.1,::1  # who may set the real client IP (default loopback)
+```
+
+The token can also be rotated **live** from the console
+(CONTROL → Console access — applies immediately, persists to `.env`).
+
+## Trusted-proxy / real client IP
+
+Behind nginx every request arrives from `127.0.0.1`. The middleware resolves
+the real attacker IP **only when the socket peer is a configured trusted
+proxy** (`CB_TRUSTED_PROXIES`, default loopback): it takes the *last*
+`X-Forwarded-For` entry — the one nginx appended — so attacker-injected fake
+earlier entries are ignored, and per-attacker sessions, fingerprints, and
+ipintel all key on the real source address.
+
+A direct attacker connection (no proxy involved) is never trusted: their
+forwarded headers are captured as intel *data* in the ATTACKER INFRA tab,
+never as identity. This is why `proxy_headers=False` is set on both servers —
+uvicorn's default would let loopback-sourced XFF spoof sessions.
+
+## Verify
+
+```bash
+curl -sI https://log-db.your-bait-domain.example/ | head        # Server: nginx/1.18.0 = fiction live
+curl -s  https://log-db.your-bait-domain.example/fire-control   # generic 404 (console hidden on bait vhost)
+curl -sI https://fire-control.your-bait-domain.example          # lock screen / 401 without token
+```
+
+Then point a test agent at `https://log-db.your-bait-domain.example` and watch the
+SESSIONS rail.
+
+## Scoping note for agents
+
+The bait's payload engine advertises self-referential URLs (rendered from the
+`Host` header), so gateway-redirect payloads resolve to
+`https://log-db.your-bait-domain.example/llm/...` automatically — no configuration
+change needed behind the proxy. (Agents configured with an https-scheme
+base_url work: the gateway accepts any scheme.)

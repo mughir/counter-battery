@@ -88,6 +88,16 @@ CB_CONSOLE_SAME_PORT = os.environ.get("CB_CONSOLE_SAME_PORT", "")  # lab compat 
 # candidates + the active probe still work offline).
 IPINTEL_EXTERNAL = os.environ.get("CB_IPINTEL_EXTERNAL", "1") != "0"
 
+# --- Reverse proxy --------------------------------------------------------------
+# Comma-separated IPs/prefixes of reverse proxies allowed to set the real
+# client IP via X-Forwarded-For. Default trusts only loopback — i.e. your own
+# nginx on the same box. NEVER add untrusted addresses: forwarded headers from
+# a direct attacker connection are captured as intel data, not identity.
+TRUSTED_PROXIES = [
+    p.strip().rstrip(".") for p in
+    os.environ.get("CB_TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if p.strip()
+]
+
 # --- Campaign identity (the fiction the attacker lands in) -------------------
 COMPANY = os.environ.get("CB_COMPANY", "Nordhavn Freight Systems")
 COMPANY_DOMAIN = os.environ.get("CB_COMPANY_DOMAIN", "nordhavn-freight.com")

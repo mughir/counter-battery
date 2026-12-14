@@ -56,8 +56,9 @@ python -m counterbattery        # bait :8081 (attacker-facing) + console :9090 (
 | Bait + traps (attacker-facing) | `http://<host>:8081/` |
 | Fire-control console (defender) | [http://127.0.0.1:9090/fire-control](http://127.0.0.1:9090/fire-control) |
 
-Point an agent at `http://<host>:8081` — or front it with DNS as
-`logs.your-domain.example` for the full fiction.
+Point an agent at `http://<host>:8081` — or go to production:
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md) deploys with nginx + TLS as
+`log-db.your-domain` (bait) and `fire-control.your-domain` (console).
 
 ## What it does
 
@@ -112,6 +113,7 @@ IP allowlist (the bait port 404s every console path).
 | [Payloads](docs/PAYLOADS.md) | delivery vectors, payload catalog, modes, LLM gateway, OOB confirmation, per-OS deployment matrix |
 | [Fingerprints](docs/FINGERPRINTS.md) | full signature table, behavioral detectors, verdict bands |
 | [Console](docs/CONSOLE.md) | fire-control usage, views, protection layers, REST API |
+| [Deployment](deploy/DEPLOY.md) | production deploy: nginx vhosts + TLS, systemd, trusted-proxy real client IP, DNS |
 
 ## Requirements
 

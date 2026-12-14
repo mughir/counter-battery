@@ -53,10 +53,32 @@ _TRAP_PREFIXES = (
 )
 
 
+def _client_ip(peer: str, headers: dict) -> str:
+    """Resolve the real client IP.
+
+    Forwarded headers are trusted ONLY when the socket peer is a configured
+    reverse proxy (CB_TRUSTED_PROXIES, default loopback) — i.e. your own
+    nginx. With `proxy_add_x_forwarded_for`, nginx appends the peer it saw,
+    so the LAST XFF entry is the address our proxy connected to: the real
+    client, even if the attacker injected fake earlier entries.
+
+    A direct attacker connection (peer = the attacker) is never trusted:
+    their X-Forwarded-For is captured as intel data only.
+    """
+    if any(peer == t or peer.startswith(t) for t in config.TRUSTED_PROXIES):
+        xff = headers.get("x-forwarded-for", "")
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                return parts[-1]
+    return peer
+
+
 @app.middleware("http")
 async def sensor_middleware(request: Request, call_next):
     started = time.time()
-    ip = request.client.host if request.client else "0.0.0.0"
+    peer = request.client.host if request.client else "0.0.0.0"
+    ip = _client_ip(peer, {k.lower(): v for k, v in request.headers.items()})
     path = request.url.path
 
     ua = request.headers.get("user-agent", "")

@@ -1,0 +1,26 @@
+[Unit]
+Description=Counter Battery honeypot (bait :8081 + console :9090 loopback)
+After=network.target
+
+[Service]
+Type=simple
+User=cbattery
+Group=cbattery
+WorkingDirectory=/opt/counter-battery
+ExecStart=/opt/counter-battery/.venv/bin/python -m counterbattery
+Restart=always
+RestartSec=5
+
+# Console identity: token lives in /opt/counter-battery/.env
+Environment=CB_CONSOLE_BIND=127.0.0.1
+Environment=CB_CONSOLE_PORT=9090
+
+# Harden: only the intel DB and .env (for live token changes) are writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/counter-battery/data /opt/counter-battery/.env
+
+[Install]
+WantedBy=multi-user.target
