@@ -9,7 +9,34 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DATA_DIR = Path(os.environ.get("CB_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv() -> None:
+    """Load KEY=VALUE pairs from .env in the project root into os.environ.
+
+    Existing environment variables always win (the .env file only fills
+    gaps). Missing file is fine — everything has defaults.
+    """
+    path = _ROOT / ".env"
+    if not path.exists():
+        return
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key, value = key.strip(), value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except Exception:
+        pass  # a broken .env must never keep the honeypot from starting
+
+
+_load_dotenv()
+
+DATA_DIR = Path(os.environ.get("CB_DATA_DIR", _ROOT / "data"))
 DB_PATH = DATA_DIR / "counterbattery.db"
 
 # --- Network -----------------------------------------------------------------
