@@ -318,6 +318,13 @@ st, body, _ = req("/fire-control/api/ipintel/203.0.113.9")
 intel2 = json.loads(body)
 check("ipintel: trusted-proxy XFF resolves real client session",
       intel2["ip"] == "203.0.113.9", str(intel2)[:150])
+# Cloudflare-fronted deployments: CF-Connecting-IP wins over XFF entries
+req("/api/logs?page=2", headers={**ARTEX_UA,
+    "X-Forwarded-For": "198.51.100.7, 172.71.99.9", "CF-Connecting-IP": "198.51.100.7"})
+st, body, _ = req("/fire-control/api/ipintel/198.51.100.7")
+intel3 = json.loads(body)
+check("ipintel: CF-Connecting-IP preferred (Cloudflare front)",
+      intel3["ip"] == "198.51.100.7", str(intel3)[:150])
 check("ipintel: forwarded real-IP candidates captured",
       any("203.0.113.9" in f["value"] for f in intel2["forwarded"]),
       str(intel2["forwarded"])[:300])

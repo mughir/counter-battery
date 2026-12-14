@@ -58,14 +58,23 @@ def _client_ip(peer: str, headers: dict) -> str:
 
     Forwarded headers are trusted ONLY when the socket peer is a configured
     reverse proxy (CB_TRUSTED_PROXIES, default loopback) — i.e. your own
-    nginx. With `proxy_add_x_forwarded_for`, nginx appends the peer it saw,
-    so the LAST XFF entry is the address our proxy connected to: the real
-    client, even if the attacker injected fake earlier entries.
+    nginx.
+
+    Resolution order for trusted peers:
+      1. CF-Connecting-IP — set by Cloudflare to the address it received the
+         connection from; CF overwrites it, so it cannot be spoofed through
+         the proxy. (your-bait-domain.example deploys behind Cloudflare.)
+      2. LAST X-Forwarded-For entry — with nginx's
+         `proxy_add_x_forwarded_for`, that is the peer nginx itself saw, so
+         fake earlier entries injected by the attacker are ignored.
 
     A direct attacker connection (peer = the attacker) is never trusted:
-    their X-Forwarded-For is captured as intel data only.
+    their forwarded headers are captured as intel data only.
     """
     if any(peer == t or peer.startswith(t) for t in config.TRUSTED_PROXIES):
+        cfip = headers.get("cf-connecting-ip", "")
+        if cfip:
+            return cfip
         xff = headers.get("x-forwarded-for", "")
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
