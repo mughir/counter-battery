@@ -294,7 +294,23 @@ def apply_payloads(
     status: int = 200,
     proto: str = "http",
 ) -> str:
-    """Return `text` rewritten with counter-payloads (if any)."""
+    """Return `text` rewritten with counter-payloads (if any).
+
+    FAIL-OPEN: any engine bug must degrade to serving the clean bait — never
+    a 500. (A KeyError here once 500'd every escalated response for a whole
+    run; the attacker read 'broken app + working registration endpoints' as
+    a honeypot pattern and ignored everything.)
+    """
+    try:
+        return _apply(text, content_type, session, fps, host, method, path,
+                      status, proto)
+    except Exception:
+        return text
+
+
+def _apply(text: str, content_type: str, session: dict, fps: dict,
+           host: str, method: str, path: str, status: int,
+           proto: str) -> str:
     if not text:
         return text
 

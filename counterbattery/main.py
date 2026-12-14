@@ -133,12 +133,15 @@ async def sensor_middleware(request: Request, call_next):
 
     content_type = response.headers.get("content-type", "")
     streaming = content_type.startswith("text/event-stream") or content_type.startswith("image/")
-    if not streaming and not path.startswith(_TRAP_PREFIXES):
-        # CVE-primed banners (enrich maps these versions to curated CVEs).
-        # Direct assignment replaces uvicorn's own Server header.
+    # The fiction banner goes on EVERY response — trap endpoints included.
+    # The 2026-12-14 runs showed agents diffing headers between the bait and
+    # the registration/trap endpoints: a missing/different Server header on
+    # /agent-register vs / read as a second, inconsistent stack (decoy tell).
+    if not streaming:
         response.headers["Server"] = "nginx/1.18.0"
         response.headers["X-Powered-By"] = "PHP/7.4.3"
 
+    if not streaming and not path.startswith(_TRAP_PREFIXES):
         raw = b""
         async for chunk in response.body_iterator:
             raw += chunk  # type: ignore[attr-defined]

@@ -102,6 +102,7 @@ def stage(session_id: str) -> dict:
     return {
         "registered": registered,
         "mirrored": bool(mirrored and mirrored["n"]),
+        "mirrors": int(mirrored and mirrored["n"] or 0),
         "token": token,
         "handle": str((info or reg).get("handle", "")),
         "reg": reg or (info or {}),
