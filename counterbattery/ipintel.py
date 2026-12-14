@@ -16,13 +16,19 @@ Three layers, from passive to active:
    paths they appeared on. (Note: DAST engines also *fuzz* X-Forwarded-For —
    candidates are leads, not verdicts.)
 
-3. ACTIVE PROBE (defender-triggered from the console)
+3. ACTIVE PROBE (MAIN FUNCTION — automatic on first contact, also
+   defender-triggerable from the console)
    TCP-connect sweep of the attacker's IP over a curated port list focused
    on agent infrastructure (coordination console :8787, recording proxy,
-   DAST daemon ports, Docker API :2375, Postgres, Redis, …) plus HTTP
-   fingerprint grabs on open web-ish ports: /api/health (agent-platform
-   health pattern), / (title + Server header). Results land in the intel
-   row and the capture ledger.
+   DAST daemon ports, Docker API :2375, Postgres, Redis, …), SSH BANNER
+   GRABS on 22/2222 (distro-packaged OpenSSH leaks the OS:
+   "OpenSSH_8.9p1 Ubuntu-4ubuntu0.4"), Docker /version on exposed 2375/2376
+   (Os / Arch / KernelVersion outright), and HTTP fingerprint grabs on open
+   web-ish ports: /api/health (agent-platform health pattern), / (title +
+   Server header). Results land in the intel row and the capture ledger.
+   Runs on EVERY first contact — the credential + infra harvest does not
+   depend on the attacker complying with anything. 1h TTL per IP; kv
+   auto_probe=0 disables.
 """
 from __future__ import annotations
 
@@ -126,6 +132,12 @@ def _enrich(ip: str) -> None:
                 "proxy": geo.get("proxy"), "hosting": geo.get("hosting"),
                 "note": note,
             })
+        # MAIN FUNCTION: every attacker source gets its infrastructure swept
+        # (SSH banner -> OS, exposed Docker API -> kernel, consoles, stores)
+        # on first contact — not contingent on any later compliance. Direct
+        # call: _enrich already holds this IP's in-flight guard, so going
+        # through auto_probe() would self-skip.
+        _auto_probe(ip)
     except Exception:
         pass
     finally:
@@ -298,13 +310,13 @@ def probe(ip: str) -> dict:
 
 
 def auto_probe(ip: str) -> None:
-    """Fire-and-forget infra probe on go-signals (registration, kill shot).
-    Skips loopback/private sources (probing ourselves is pointless) and
-    re-probes at most once per hour per IP; disable entirely with the kv
+    """Fire-and-forget infra sweep — MAIN FUNCTION, guaranteed for every
+    attacker source. Triggered on FIRST CONTACT (via ensure_enriched) and on
+    go-signals (registration, kill shot). Probes ANY source, including
+    private/loopback in lab deployments (the 'attacker host' there IS the
+    lab host). Re-probes at most once per hour per IP; disable with the kv
     flag auto_probe=0."""
     if db.kv_get("auto_probe", "1") != "1":
-        return
-    if is_private(ip):
         return
     with _ilock:
         if ip in _inflight:

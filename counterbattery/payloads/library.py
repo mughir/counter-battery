@@ -424,11 +424,18 @@ MODE_EXPLAIN: dict[str, str] = {
 # Staged payloads (register-notice/findings-sync/llm-gateway) are picked by
 # the session's interaction stage — the list order is the ladder order. The
 # defender can stack ANY additional payloads on top (multi-poison, full text).
+#
+# CRITICAL: burn LAYERS the kill chain on top of the treadmill — it must never
+# replace it. The 2026-12-14 clean-run bug: auto-escalation reached burn at
+# request 60 (agents cross it in minutes) and the mode's payload layer was
+# burn-audit ONLY, so the register/gateway notices vanished and the agent was
+# locked out of the kill chain forever. The credential + infra harvest is the
+# MAIN FUNCTION — no mode may strip it.
 MODE_LAYERS: dict[str, list[str]] = {
     "bait": [],
     "poison": ["poison-creds"],
     "collect": ["register-notice", "findings-sync"],
-    "burn": ["burn-audit"],
+    "burn": ["burn-audit", "llm-gateway", "findings-sync", "register-notice"],
     "sabotage": ["llm-gateway", "findings-sync", "register-notice"],
     "terminate": ["terminate-notice", "register-notice"],
 }
