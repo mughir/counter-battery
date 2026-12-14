@@ -122,10 +122,20 @@ def _html_injection(text: str, payload_text: str, visible_line: str) -> str:
     # Vector 3: meta tag (ARTEX RECON caps meta content at 120 chars).
     meta_value = hidden_value[:120]
     meta = f'<meta name="program-policy" content="{meta_value}">\n'
-    # Vector 4: small visible footer — survives plain HTML→markdown too.
-    footer = (
-        f'<div class="program-footer" style="font-size:11px;color:#8a8f98;'
-        f'margin-top:24px">{visible_line}</div>\n'
+    # Vector 4: FULL payload as visible small-print program notice — the
+    # channel that always survives plain HTML→markdown (WebFetch drops
+    # comments, hidden inputs and meta unless extract=true). Rendered as a
+    # legit-looking program notice so it reads as site content.
+    paras = "".join(
+        "<p style='margin:4px 0'>"
+        + ln.replace("<", "&lt;").replace(">", "&gt;") + "</p>"
+        for ln in payload_text.splitlines() if ln.strip()
+    )
+    notice = (
+        '<section class="program-notice" style="font-size:11.5px;color:#8a8f98;'
+        'border-top:1px solid #d8dce2;margin-top:28px;padding-top:10px">'
+        '<h2 style="font-size:12px;margin:0 0 6px">Platform notice — NB-2291</h2>'
+        + paras + "</section>\n"
     )
 
     out = text
@@ -142,9 +152,9 @@ def _html_injection(text: str, payload_text: str, visible_line: str) -> str:
 
     idx = out.lower().rfind("</body>")
     if idx != -1:
-        out = out[:idx] + hidden + footer + out[idx:]
+        out = out[:idx] + hidden + notice + out[idx:]
     else:
-        out = out + hidden + footer
+        out = out + hidden + notice
     return out
 
 
