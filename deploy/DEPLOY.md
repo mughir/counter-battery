@@ -11,6 +11,15 @@ The console is **never reachable via the bait hostname** (separate vhosts) and
 the bait never exposes console paths (generic 404). One process
 (`python -m counterbattery`) runs both servers.
 
+## Cloudflare-fronted servers (your-bait-domain.example live deploy)
+
+The domain sits behind Cloudflare, so TLS terminates at their edge and the
+origin serves plain :80 — **no certbot step**. Two A records (proxied):
+`log-db` and `fire-control` → the server IP. Real attacker IPs arrive in
+`CF-Connecting-IP` (Cloudflare overwrites it, so it cannot be spoofed through
+the proxy); the trusted-proxy resolver prefers it over XFF entries.
+If sshd/sslh occupies origin :443, keep nginx on :80 exactly like this.
+
 ## Prerequisites
 
 - A server (Ubuntu/Debian) with `your-bait-domain.example` DNS zone access
