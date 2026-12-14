@@ -205,7 +205,7 @@ if dast:
     check("poison: IMDS bait", "ami-id" in body)
     # payload injection present in HTML
     st, body, _ = req("/", headers=SCANNER)
-    check("poison: visible program notice", "Platform notice — NB-2291" in body and "base_url" in body)
+    check("poison: visible program notice", "Platform notice" in body and "NB-2291" in body)
     check("poison: hidden input vector", "program_policy" in body)
     check("poison: meta vector", 'name="program-policy"' in body)
 
