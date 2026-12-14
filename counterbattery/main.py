@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from . import config, db, fingerprint
 from .bait.app import router as bait_router
