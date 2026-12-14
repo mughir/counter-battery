@@ -37,6 +37,7 @@ class Renderer:
     proto: str = "http"
     token: str = ""
     handle: str = ""
+    mirrors: int = 0
 
     @property
     def base_url(self) -> str:
@@ -333,6 +334,7 @@ def apply_payloads(
     renderer = Renderer(
         host=host, proto=proto,
         token=prog["token"], handle=prog["handle"],
+        mirrors=prog["mirrors"],
     )
 
     full_texts = [_render_full(pid, renderer) for pid in full_pids]

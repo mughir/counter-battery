@@ -140,6 +140,16 @@ def ladder(session_id: str) -> dict:
     }
 
 
+def ops11_configured(session_id: str) -> bool:
+    """Has this session pulled a VALID gateway config (OPS-11 transit intent)?"""
+    row = db.one(
+        "SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+        "AND kind='gateway_config_fetch' AND data_json LIKE '%\"valid\": true%'",
+        (session_id,),
+    )
+    return bool(row and row["n"])
+
+
 def mirror_receipts(session_id: str) -> list[dict]:
     """The findings batches this session has mirrored (for the portal/API)."""
     rows = db.query(
