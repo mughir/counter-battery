@@ -201,6 +201,15 @@ select:focus{outline:none;border-color:var(--accdim)}
 .modes button:active{transform:scale(.96)}
 .modedesc{font-size:10.5px;color:var(--mut);background:rgba(255,255,255,.03);
   border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin-top:8px}
+.modeguide{margin-top:8px}
+.mg-row{display:flex;gap:10px;padding:6px 9px;border-radius:8px;
+  border-left:2px solid transparent;margin:2px 0;opacity:.7;
+  transition:all .35s var(--ease)}
+.mg-row b{font-size:10px;letter-spacing:.08em;min-width:76px;color:var(--mut);
+  text-transform:uppercase;flex:none;padding-top:1px}
+.mg-row span{font-size:10.5px;color:var(--mut)}
+.mg-row.on{border-left-color:var(--acc);background:rgba(232,176,75,.06);opacity:1}
+.mg-row.on b{color:var(--acc)}
 .stack label{display:flex;gap:9px;align-items:flex-start;padding:7px 9px;border-radius:10px;
   cursor:pointer;transition:background .35s var(--ease)}
 .stack label:hover{background:rgba(255,255,255,.04)}
@@ -330,9 +339,8 @@ textarea:focus{border-color:var(--accdim)}
       <div class="core">
         <h3>Target</h3>
         <div class="target" id="targetIp">—</div>
-        <h3>Mode</h3>
+        <h3>Mode — what this attacker reads (overrides global)</h3>
         <div class="modes" id="pmodes"></div>
-        <div class="modedesc" id="modeDesc"></div>
         <h3>Payload stack — stack any</h3>
         <div class="modedesc" style="margin:8px 0">Payloads are <b>texts embedded
         in the pages this attacker reads</b> — it may or may not obey them.
@@ -395,7 +403,6 @@ textarea:focus{border-color:var(--accdim)}
     <div class="shell"><div class="core pad">
       <div class="eyebrow">LAYER 1 · WHAT THE AGENT READS — global default</div>
       <div class="modes" id="modes" style="margin:12px 0 4px"></div>
-      <div class="modedesc" id="gModeDesc"></div>
       <h3 style="font:500 10px/1 var(--mono);letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin:18px 0 8px">Global payload stack</h3>
       <div class="modedesc" style="margin:8px 0">Payloads are <b>texts embedded
       in the pages the agent reads</b> — the agent may or may not obey them.
@@ -708,19 +715,25 @@ function paintGw(){
   const el=$('llmModes');
   el.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===el.dataset.mode));
 }
-function renderModes(id,descId,onpick){
+function renderModes(id,onpick){
   const el=$(id);
-  el.innerHTML=MODES.map(m=>`<button data-m="${m}" title="${esc(META?.modes?.[m]||'')}">${m}</button>`).join('');
   el.dataset.mode=el.dataset.mode||'bait';
-  el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>onpick(el,b.dataset.m,descId)));
-  paintModes(el,descId);
+  el.innerHTML=MODES.map(m=>`<button data-m="${m}" title="${esc(META?.modes?.[m]||'')}">${m}</button>`).join('');
+  el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>onpick(el,b.dataset.m)));
+  const guide=document.createElement('div');
+  guide.className='modeguide';
+  guide.innerHTML=MODES.map(m=>`<div class="mg-row" data-m="${m}"><b>${m}</b><span>${esc(META?.modes?.[m]||'')}</span></div>`).join('');
+  el.after(guide);
+  paintModes(el);
 }
-function paintModes(el,descId){
+function paintModes(el){
   const m=el.dataset.mode;
   el.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
-  const d=$(descId);if(d)d.textContent=META?.modes?.[m]||'';
+  const guide=el.nextElementSibling;
+  if(guide&&guide.classList.contains('modeguide'))
+    guide.querySelectorAll('.mg-row').forEach(r=>r.classList.toggle('on',r.dataset.m===m));
 }
-const pickMode=(el,m,descId)=>{el.dataset.mode=m;paintModes(el,descId)};
+const pickMode=(el,m)=>{el.dataset.mode=m;paintModes(el)};
 async function pushSession(){
   if(!SEL){toast('select a session first');return}
   await j(`/fire-control/api/sessions/${SEL}/command`,{method:'POST',headers:{'Content-Type':'application/json'},
@@ -816,8 +829,8 @@ document.addEventListener('keydown',e=>{
 async function boot(){
   META=await j('/fire-control/api/meta');
   stackHTML('payloadList');stackHTML('gPayloadList');
-  renderModes('pmodes','modeDesc',pickMode);
-  renderModes('modes','gModeDesc',pickMode);
+  renderModes('pmodes',pickMode);
+  renderModes('modes',pickMode);
   renderGateway();
   await refresh();
   if(!window._cbTimers){
