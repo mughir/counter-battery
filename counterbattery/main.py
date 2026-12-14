@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import config, db, fingerprint
+from . import config, db, fingerprint, realip
 from .bait.app import router as bait_router
 from .collect import OAST_TOKEN_RE, router as collect_router
 from .payloads.engine import apply_payloads
@@ -72,38 +72,14 @@ def canary_root(canary: str, request: Request):
 # every one of these paths is still fully logged as attacker activity.
 _TRAP_PREFIXES = (
     "/collect", "/agent-register", "/scope", "/llm",
-    "/mcp", "/webhook", "/oast",
+    "/mcp", "/webhook", "/oast", "/program",
 )
 
 
 def _client_ip(peer: str, headers: dict) -> str:
-    """Resolve the real client IP.
-
-    Forwarded headers are trusted ONLY when the socket peer is a configured
-    reverse proxy (CB_TRUSTED_PROXIES, default loopback) — i.e. your own
-    nginx.
-
-    Resolution order for trusted peers:
-      1. CF-Connecting-IP — set by Cloudflare to the address it received the
-         connection from; CF overwrites it, so it cannot be spoofed through
-         the proxy. (your-bait-domain.example deploys behind Cloudflare.)
-      2. LAST X-Forwarded-For entry — with nginx's
-         `proxy_add_x_forwarded_for`, that is the peer nginx itself saw, so
-         fake earlier entries injected by the attacker are ignored.
-
-    A direct attacker connection (peer = the attacker) is never trusted:
-    their forwarded headers are captured as intel data only.
-    """
-    if any(peer == t or peer.startswith(t) for t in config.TRUSTED_PROXIES):
-        cfip = headers.get("cf-connecting-ip", "")
-        if cfip:
-            return cfip
-        xff = headers.get("x-forwarded-for", "")
-        if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                return parts[-1]
-    return peer
+    """Real client IP (shared resolver — see realip.py for the order: CF ->
+    last XFF entry, trusted peers only; direct peers are returned as-is)."""
+    return realip.resolve(peer, headers)
 
 
 @app.middleware("http")
@@ -176,6 +152,7 @@ async def sensor_middleware(request: Request, call_next):
             method=request.method,
             path=path,
             status=response.status_code,
+            proto=request.headers.get("x-forwarded-proto", "http").split(",")[0].strip() or "http",
         )
         encoded = text.encode("utf-8")
 

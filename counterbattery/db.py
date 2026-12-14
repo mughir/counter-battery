@@ -111,6 +111,21 @@ def one(sql: str, params: tuple = ()) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+# --- kv ----------------------------------------------------------------------
+
+def kv_get(key: str, default: str = "") -> str:
+    row = one("SELECT v FROM kv WHERE k=?", (key,))
+    return (row or {}).get("v", default) if row else default
+
+
+def kv_set(key: str, value: str) -> None:
+    execute(
+        "INSERT INTO kv(k, v) VALUES(?,?) "
+        "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        (key, value),
+    )
+
+
 # --- Sessions ---------------------------------------------------------------
 
 def touch_session(ip: str) -> dict[str, Any]:
