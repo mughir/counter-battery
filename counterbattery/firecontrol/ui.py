@@ -128,7 +128,7 @@ select:focus{outline:none;border-color:var(--accdim)}
 @keyframes barin{from{transform:scaleY(0)}to{transform:scaleY(1)}}
 .row .dot{position:absolute;left:13px;top:16px;width:7px;height:7px;border-radius:50%}
 .dot.bot{background:var(--red);animation:pulse 2s var(--ease) infinite}
-.dot.tool{background:var(--acc)} .dot.scr{background:var(--blu)} .dot.hum{background:var(--dim)}
+.dot.tl{background:var(--acc)} .dot.scr{background:var(--blu)} .dot.hum{background:var(--dim)}
 .row .top{display:flex;align-items:baseline;gap:8px}
 .row .ip{font:600 12.5px/1 var(--mono);letter-spacing:.02em}
 .row .ago{margin-left:auto;font-size:9.5px;color:var(--dim)}
@@ -144,7 +144,7 @@ select:focus{outline:none;border-color:var(--accdim)}
   transition:opacity .3s var(--ease)}
 .row:hover .pick,.row .pick.on{opacity:1;transform:none}
 .row .pick input{width:13px;height:13px;accent-color:var(--acc);cursor:pointer}
-.vtag-bot{color:var(--red)} .vtag-tool{color:var(--acc)} .vtag-scr{color:var(--blu)} .vtag-hum{color:var(--mut)}
+.vtag-bot{color:var(--red)} .vtag-tl{color:var(--acc)} .vtag-scr{color:var(--blu)} .vtag-hum{color:var(--mut)}
 .mtag{font-size:9px;letter-spacing:.1em;padding:2px 8px;border-radius:999px;
   border:1px solid var(--line);color:var(--mut)}
 .mtag.m-poison{color:var(--acc);border-color:rgba(232,176,75,.35)}
@@ -443,7 +443,7 @@ function unlock(){
     .catch(()=>$('lockErr').style.display='block');
 }
 $('lockTok')?.addEventListener('keydown',e=>{if(e.key==='Enter')unlock()});
-function vclass(v){if(v.startsWith('AUTOMATED ATTACK'))return'bot';if(v.startsWith('automated'))return'tool';if(v.startsWith('scripted'))return'scr';return'hum'}
+function vclass(v){if(v.startsWith('AUTOMATED ATTACK'))return'bot';if(v.startsWith('automated'))return'tl';if(v.startsWith('scripted'))return'scr';return'hum'}
 function vname(v){return v.split(' [')[0]}
 function vfps(v){const m=v.match(/\\[(.*)\\]/);return m?m[1]:''}
 
@@ -461,7 +461,7 @@ function setNum(el,val){
 function filtered(){
   let out=SESSIONS.slice();
   if(FILTER==='bot')out=out.filter(s=>vclass(s.verdict)==='bot');
-  if(FILTER==='tool')out=out.filter(s=>vclass(s.verdict)==='tool'||vclass(s.verdict)==='scr');
+  if(FILTER==='tool')out=out.filter(s=>vclass(s.verdict)==='tl'||vclass(s.verdict)==='scr');
   if(FILTER==='hum')out=out.filter(s=>vclass(s.verdict)==='hum');
   if(FILTER==='esc')out=out.filter(s=>s.mode&&s.mode!=='bait');
   if(QUERY){const q=QUERY.toLowerCase();out=out.filter(s=>
@@ -518,7 +518,7 @@ function diffRail(){
   }else{const e=rail.querySelector('.empty');if(e&&list.length)e.remove()}
   // chip counts
   const counts={all:SESSIONS.length,bot:0,tool:0,hum:0,esc:0};
-  SESSIONS.forEach(s=>{const vc=vclass(s.verdict);if(vc==='bot')counts.bot++;else if(vc==='tool'||vc==='scr')counts.tool++;else counts.hum++;if(s.mode&&s.mode!=='bait')counts.esc++});
+  SESSIONS.forEach(s=>{const vc=vclass(s.verdict);if(vc==='bot')counts.bot++;else if(vc==='tl'||vc==='scr')counts.tool++;else counts.hum++;if(s.mode&&s.mode!=='bait')counts.esc++});
   document.querySelectorAll('#chips .chip').forEach(c=>{c.querySelector('.n').textContent=counts[c.dataset.f]||0});
 }
 function bulkUI(){
