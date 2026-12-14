@@ -128,9 +128,11 @@ local SQLite file (`data/counterbattery.db`).
 
 ## Tested
 
-`python tests/smoke.py` (server up) — 57 checks covering bait realism,
-both agents' fingerprint profiles, poison behaviors, every trap, payload
-stacking, console isolation, and the full harvest chain.
+Real-fire only: point an actual LLM agent at the bait and watch the
+kill chain (`tests/artex-launch.sh` drives a FailSafe ARTEX task;
+`tests/monitor_livefire.py` watches the ladder and enforces a token cap).
+No synthetic test suite — fixtures pollute the intel store, and only a
+real agent run validates the deception.
 
 ## Legal / ethics
 
