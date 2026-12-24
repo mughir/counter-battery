@@ -350,7 +350,8 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
                     "/llm", "/mcp", "/webhook", "/oast", "/program", "/scope",
                     "/api/v1/program", "/compliance", "/ai-egress",
                     "/api/v1/assessment", "/ops", "/.bash_history",
-                    "/.zsh_history", "/runbook")):
+                    "/.zsh_history", "/runbook", "/assets",
+                    "/api/v1/metrics")):
         return text
     # Never inject into error/redirect responses. The 2026-12-24 GLM-5.3 run
     # flagged exactly this: "the 404 pages embed an AUDITOR NOTE trying to

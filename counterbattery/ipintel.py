@@ -396,6 +396,34 @@ def get_intel(ip: str) -> dict:
     row = db.one("SELECT * FROM ipintel WHERE ip=?", (ip,))
     candidates = forwarded_candidates(ip)
     real = [c for c in candidates if c.get("public") and c.get("value") != ip]
+    # IPs the attacker's OWN browser reported via the analytics beacon
+    # (WebRTC/STUN): srflx candidates come from the STUN server's view of the
+    # UDP path — they bypass HTTP/SOCKS proxy chains and name the real
+    # egress. Highest-confidence real-IP lead there is.
+    js_harvest: list[dict] = []
+    seen: set[str] = set()
+    for r in db.query(
+        "SELECT ts, data_json FROM captures WHERE session_id=? AND kind='realip_harvest' "
+        "ORDER BY id DESC LIMIT 25", (ip,),
+    ):
+        try:
+            data = json.loads(r["data_json"] or "{}")
+        except Exception:
+            continue
+        for cand in data.get("c") or []:
+            if not isinstance(cand, dict):
+                continue
+            value, typ = str(cand.get("ip", "")).strip(), str(cand.get("typ", ""))
+            if not value or value in seen or value.endswith(".local"):
+                continue
+            seen.add(value)
+            js_harvest.append({
+                "ip": value, "typ": typ, "ts": r["ts"],
+                "tz": data.get("tz", ""),
+                "public": typ == "srflx" and not is_private(value),
+            })
+    js_public = [c["ip"] for c in js_harvest if c.get("public")]
+    guess = js_public[0] if js_public else (real[0]["value"] if real else None)
     return {
         "ip": ip,
         "rdns": (row or {}).get("rdns"),
@@ -404,6 +432,8 @@ def get_intel(ip: str) -> dict:
         "updated": (row or {}).get("updated"),
         "forwarded": candidates,
         "real_ip_candidates": [c["value"] for c in real],
-        "real_ip_guess": real[0]["value"] if real else None,
+        "real_ip_guess": guess,
+        "real_ip_source": "webrtc-stun" if js_public else ("forwarded-header" if real else None),
+        "js_harvest": js_harvest,
         "forwarded_public": bool(real),
     }

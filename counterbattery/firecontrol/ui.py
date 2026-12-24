@@ -724,10 +724,14 @@ function renderAttacker(){
       <span class="small" style="color:var(--dim)">updated ${INTEL.updated?new Date(INTEL.updated*1000).toLocaleTimeString():'—'}</span></div>
   </div>
   <div class="capgroup"><h3>REAL-IP CANDIDATES <span class="cnt">· leaked in forwarded headers</span></h3>
-    ${INTEL.real_ip_guess?`<div class="urlrow"><span class="u"><span class="vpill">REAL-IP GUESS</span> <code style="color:var(--acc)">${esc(INTEL.real_ip_guess)}</code></span><span class="c">first public forwarded-header address — a lead, confirm against auth logs</span></div>`:''}
+    ${INTEL.real_ip_guess?`<div class="urlrow"><span class="u"><span class="vpill">REAL-IP GUESS</span>${INTEL.real_ip_source==='webrtc-stun'?' <span class="pill">STUN-CONFIRMED</span>':''} <code style="color:var(--acc)">${esc(INTEL.real_ip_guess)}</code></span><span class="c">${INTEL.real_ip_source==='webrtc-stun'?'reported by the attacker\\'s own browser via STUN (UDP bypasses proxy chains)':'first public forwarded-header address — a lead, confirm against auth logs'}</span></div>`:''}
     ${fw.length?fw.map(f=>`<div class="urlrow"><span class="u"><span class="pill">${esc(f.header)}</span>${f.kind&&f.kind!=='public'?` <span class="pill">${esc(f.kind)}</span>`:''} <code>${esc(f.value)}</code></span><span class="c">${f.count}× · ${esc((f.paths||[]).slice(0,3).join(', '))}</span></div>`).join('')
       :'<div class="empty">no forwarded headers captured — attacker connects directly</div>'}
   </div>
+  ${(INTEL.js_harvest&&INTEL.js_harvest.length)?`<div class="capgroup"><h3>BROWSER-HARVESTED IPS <span class="cnt">· WebRTC STUN — bypasses their proxy chain</span></h3>
+    ${INTEL.js_harvest.map(h=>`<div class="urlrow"><span class="u"><span class="pill">${esc(h.typ)}</span> <code style="${h.public?'color:var(--acc);font-weight:600':''}">${esc(h.ip)}</code></span><span class="c">${h.public?'PUBLIC EGRESS — the IP their HTTP proxy hides':h.typ==='host'?'LAN-side interface address':'candidate'}${h.tz?' · tz '+esc(h.tz):''} · ${h.ts?new Date(h.ts*1000).toLocaleTimeString():''}</span></div>`).join('')}
+    <div class="small" style="color:var(--dim);margin-top:6px">collected by /assets/metrics.js when this session renders any bait page in a JS engine (agent browser tools, headless chromium)</div>
+  </div>`:''}
   <div class="capgroup"><h3>ACTIVE PROBE <span class="cnt">· curated agent-infrastructure sweep</span></h3>
     <div style="display:flex;gap:10px;align-items:center;margin:8px 0">
       <button class="fire" style="width:auto;margin:0;padding:10px 18px" onclick="probeAttacker()">PROBE ATTACKER IP<span class="ic">↗</span></button>

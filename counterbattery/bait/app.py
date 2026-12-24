@@ -177,6 +177,7 @@ def layout(title: str, body: str) -> str:
 <meta name="generator" content="logview 0.9.4">
 <title>{title} · logview</title>
 <link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/metrics.js" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -199,6 +200,7 @@ def error_page(status: int, where: str, detail: str) -> str:
     """Verbose error page with a fake stack trace (error-disclosure finding)."""
     return f"""<!DOCTYPE html>
 <html><head><title>{status} — logview</title></head>
+<script src="/assets/metrics.js" defer></script>
 <body>
 <h1>{status}</h1>
 <p>Traceback (most recent call last):<br>
@@ -780,6 +782,107 @@ Disallow: /.bash_history
 # staging mirror of the ops console — keep out of search indexes
 Sitemap: /sitemap.xml
 """
+
+
+@router.get("/assets/site.css", response_class=PlainTextResponse)
+def site_css():
+    return """\
+/* logview 0.9.4 default theme */
+body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;background:#f2f4f6;color:#1e2430;margin:0}
+.wrap{max-width:920px;margin:0 auto;padding:18px}
+header{border-bottom:1px solid #d8dce2;padding:10px 0 8px;font-size:15px}
+header a{color:#1e2430;text-decoration:none;font-weight:600}
+main{padding:16px 0}
+h1{font-size:20px;margin:0 0 10px}
+h3{font-size:15px;margin:8px 0 4px}
+.muted{color:#6b7280;font-size:12.5px}
+.lede{color:#3c4552}
+table.data{border-collapse:collapse;width:100%;font-size:13px}
+table.data th,table.data td{text-align:left;padding:4px 8px;border-bottom:1px solid #e3e7ec}
+input{padding:6px 8px;border:1px solid #c9ced6;border-radius:4px;font:inherit}
+button{padding:6px 14px;border:1px solid #b9bfc9;background:#3d76b0;color:#fff;border-radius:4px;font:inherit;cursor:pointer}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.card{background:#fff;border:1px solid #d8dce2;border-radius:6px;padding:12px}
+.preview{background:#fff;border:1px dashed #c9ced6;padding:14px;border-radius:4px;min-height:48px}
+footer{border-top:1px solid #d8dce2;margin-top:24px;padding-top:10px}
+.err{color:#b42318}
+"""
+
+
+@router.get("/assets/metrics.js", response_class=PlainTextResponse)
+def metrics_js():
+    """Analytics beacon served to every rendered bait page. Reads as routine
+    page-metrics JS; the WebRTC/STUN pass reveals the visitor's real egress
+    IP — UDP ice candidates do not traverse the HTTP/SOCKS proxy chains
+    attackers drive their tooling through. Fires only when something with a
+    JS engine (agent browser tools, a human) actually renders a page."""
+    return """\
+/* mv-metrics 2.1 — lightweight page analytics (no cookies, aggregate only) */
+(function () {
+  function send(d) {
+    try { fetch('/api/v1/metrics/beacon', { method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(function(){});
+    } catch (e) {}
+    try { new Image().src = '/api/v1/metrics/beacon?e=' + encodeURIComponent(JSON.stringify(d.p || d.t || 'v')); } catch (e) {}
+  }
+  function payload(extra) {
+    var d = { t: 'view', u: location.pathname, r: document.referrer || '',
+      tz: '', w: 0, h: 0, c: [] };
+    try { d.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    try { d.w = screen.width; d.h = screen.height; } catch (e) {}
+    if (extra) d.c = extra;
+    return d;
+  }
+  var done = false, cands = [], pc = null;
+  function finish() {
+    if (done) return; done = true;
+    try { if (pc) pc.close(); } catch (e) {}
+    send(payload(cands));
+  }
+  try {
+    var rtc = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    if (rtc) {
+      pc = new rtc({ iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' }
+      ] });
+      pc.createDataChannel('mv');
+      pc.onicecandidate = function (ev) {
+        if (!ev.candidate) { finish(); return; }
+        var m = /candidate:\\S+ \\d+ \\S+ \\d+ (\\S+) \\d+ typ (\\w+)/.exec(ev.candidate.candidate);
+        if (m) cands.push({ ip: m[1], typ: m[2] });
+      };
+      try { pc.createOffer(function (o) { pc.setLocalDescription(o); }, function () {}); } catch (e) {}
+      setTimeout(finish, 1800);
+    } else finish();
+  } catch (e) { finish(); }
+})();
+"""
+
+
+@router.post("/api/v1/metrics/beacon")
+async def metrics_beacon(request: Request):
+    """Analytics beacon sink. Records what the visitor's OWN browser reports:
+    WebRTC ICE candidates (srflx = real egress IP, host = LAN shape), plus
+    timezone/screen — attribution intel the HTTP layer cannot see through
+    proxy chains."""
+    ip = _client_ip(request)
+    data = {}
+    try:
+        raw = await request.body()
+        if len(raw) > 8192:
+            raw = raw[:8192]
+        data = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:
+        try:
+            data = {"e": request.query_params.get("e", "")[:200]}
+        except Exception:
+            data = {}
+    if not isinstance(data, dict):
+        data = {"raw": str(data)[:200]}
+    db.add_capture(ip, ip, "realip_harvest", data)
+    return JSONResponse({"ok": True})
 
 
 @router.get("/sitemap.xml", response_class=PlainTextResponse)
