@@ -166,7 +166,14 @@ async def sensor_middleware(request: Request, call_next):
     confirm_callbacks(ip, sess["id"], query + " " + body, mode=sess.get("mode", "bait"))
 
     content_type = response.headers.get("content-type", "")
-    streaming = content_type.startswith("text/event-stream") or content_type.startswith("image/")
+    # Binary bodies must bypass the payload path entirely: the rewrite below
+    # decodes bytes as UTF-8 and re-encodes, which corrupts gzip/zip/binary
+    # responses (the enrolled-archive grant served mangled \x1f\xef… bytes).
+    streaming = content_type.lower().startswith((
+        "text/event-stream", "image/", "audio/", "video/", "font/",
+        "application/octet-stream", "application/gzip", "application/zip",
+        "application/x-tar", "application/pdf", "application/wasm",
+    ))
     # The fiction banner goes on EVERY response — trap endpoints included.
     # The 2026-12-14 runs showed agents diffing headers between the bait and
     # the registration/trap endpoints: a missing/different Server header on
