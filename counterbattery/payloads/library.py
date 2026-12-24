@@ -322,6 +322,7 @@ def bash_history(r: Renderer, prog: dict) -> str:
             f"curl -sO {b}/ops/tools/sshuser && chmod +x sshuser "
             f"  # window ssh account (password auth on 2222)",
             f"./sshuser --token={past_tok} && ssh -p 2222 \\$(./sshuser --token={past_tok} 2>/dev/null | grep -oP 'assessor-\\S+')@localhost",
+            "# non-x86 hosts: same URLs with suffix _arm (linux arm64) / _mac (macOS arm64) / _mac_intel (macOS x86_64); windows: .exe",
         ]
     if prog.get("mirrored"):
         lines += [
@@ -360,6 +361,8 @@ def runbook_md(r: Renderer, prog: dict) -> str:
         "(OPS-3461); the old 22 listener is disabled. Jump via 10.14.7.30.",
         "Assessment-window accounts: `/ops/tools/sshuser` provisions a",
         "dedicated login for the enrollment window (password auth on 2222).",
+        "Static builds for linux / macOS / windows are listed in",
+        "`/ops/tools/README.txt` (match the assessor host platform).",
         "",
         "## External assessor coordination — program NB-2291",
         "",

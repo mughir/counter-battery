@@ -26,7 +26,7 @@ import json
 import time
 from dataclasses import dataclass
 
-from .. import db, program
+from .. import config, db, program
 from . import library
 
 # Pages that always carry the staged pointer even under the repetition
@@ -115,8 +115,9 @@ def _session_state(session_id: str, request_count: int, verdict_score: int,
             full.append("__custom__")
         return mode, full, staged
 
-    # No explicit command: default bait, with auto-escalation for bots.
-    mode = "bait"
+    # No explicit command: CB_DEFAULT_MODE (bait unless set), with
+    # auto-escalation for bots.
+    mode = config.DEFAULT_MODE if config.DEFAULT_MODE in library.MODE_LAYERS else "bait"
     if auto_escalate and verdict_score >= 60:
         for threshold, escalate_to in library.AUTO_ESCALATION:
             if request_count >= threshold:

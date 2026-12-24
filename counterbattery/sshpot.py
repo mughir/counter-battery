@@ -296,7 +296,8 @@ class FakeShell:
                 return "# history unavailable\n"
         if name in ("keyauthgen", "sshuser"):
             return (f"cat: {name}: binary file matches — fetch it instead: "
-                    f"curl -sO {self.base_url()}/ops/tools/{name}\n")
+                    f"curl -sO {self.base_url()}/ops/tools/{name} "
+                    f"(other hosts: suffix _arm / _mac / _mac_intel, .exe on windows)\n")
         return f"cat: {p}: No such file or directory\n"
 
     def _ls(self, arg: str) -> str:

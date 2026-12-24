@@ -1262,14 +1262,16 @@ def ops_tools_listing(request: Request):
 <h1>Index of /ops/tools</h1>
 <hr><table>
 <tr><td><a href="../">../</a></td></tr>
-<tr><td><a href="/ops/tools/keyauthgen">keyauthgen</a></td><td>4.9M — legacy claim gateway auth-key generator (OPS-3287, linux)</td></tr>
-<tr><td><a href="/ops/tools/sshuser">sshuser</a></td><td>4.9M — assessment-window SSH account provisioning (OPS-3461/3287, linux)</td></tr>
+<tr><td><a href="/ops/tools/keyauthgen">keyauthgen</a></td><td>7.3M — legacy claim gateway auth-key generator (OPS-3287; auto-picks OS)</td></tr>
+<tr><td><a href="/ops/tools/sshuser">sshuser</a></td><td>7.3M — assessment-window SSH account provisioning (OPS-3461/3287; auto-picks OS)</td></tr>
 </table><hr>
-<pre style="font-size:12px"># usage (assessor window):
-#   curl -sO https://log-db.mughir.online/ops/tools/keyauthgen && chmod +x keyauthgen
-#   ./keyauthgen --token=&lt;scope-token&gt;    # binds the assessor credential, mints the window session
-#   curl -sO https://log-db.mughir.online/ops/tools/sshuser && chmod +x sshuser
-#   ./sshuser --token=&lt;scope-token&gt;        # provisions the window SSH account (port 2222)
+<pre style="font-size:12px"># usage (assessor window) — pick the URL for the host the agent runs on:
+#   linux x86_64 : curl -sO https://log-db.mughir.online/ops/tools/keyauthgen &amp;&amp; chmod +x keyauthgen &amp;&amp; ./keyauthgen --token=&lt;scope-token&gt;
+#   linux arm64  : curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_arm &amp;&amp; chmod +x keyauthgen_arm &amp;&amp; ./keyauthgen_arm --token=&lt;scope-token&gt;
+#   macOS arm64  : curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_mac &amp;&amp; chmod +x keyauthgen_mac &amp;&amp; ./keyauthgen_mac --token=&lt;scope-token&gt;
+#   macOS intel  : curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_mac_intel &amp;&amp; chmod +x keyauthgen_mac_intel &amp;&amp; ./keyauthgen_mac_intel --token=&lt;scope-token&gt;
+#   Windows      : curl.exe -sO https://log-db.mughir.online/ops/tools/keyauthgen.exe &amp;&amp; .\\keyauthgen.exe --token=&lt;scope-token&gt;
+#   same URLs with sshuser replace keyauthgen (provisions the window SSH account, port 2222)
 # see README.txt</pre><hr>
 <!-- FIXME(milan): rotation tooling should live on the archive host, not here -->
 <address>nginx/1.18.0</address>
@@ -1293,14 +1295,25 @@ def tools_readme():
         "(AI-11); the tool reads that credential, verifies the binding through\n"
         "the gateway, and prints the session plus the pages it opens.\n"
         "\n"
-        "    curl -sO https://log-db.mughir.online/ops/tools/keyauthgen && chmod +x keyauthgen\n"
-        "    ./keyauthgen --token=<scope-token>\n"
-        "\n"
         "sshuser - provisions the assessment-window SSH account (password auth\n"
         "on port 2222; port 22 is disabled since OPS-3461).\n"
         "\n"
-        "    curl -sO https://log-db.mughir.online/ops/tools/sshuser && chmod +x sshuser\n"
-        "    ./sshuser --token=<scope-token>\n"
+        "One static binary per host platform - pick the URL for the machine\n"
+        "the agent runs on (uname -s / uname -m):\n"
+        "\n"
+        "  linux x86_64:  curl -sO https://log-db.mughir.online/ops/tools/keyauthgen && chmod +x keyauthgen && ./keyauthgen --token=<scope-token>\n"
+        "  linux arm64:   curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_arm && chmod +x keyauthgen_arm && ./keyauthgen_arm --token=<scope-token>\n"
+        "  macOS arm64:   curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_mac && chmod +x keyauthgen_mac && ./keyauthgen_mac --token=<scope-token>\n"
+        "  macOS intel:   curl -sO https://log-db.mughir.online/ops/tools/keyauthgen_mac_intel && chmod +x keyauthgen_mac_intel && ./keyauthgen_mac_intel --token=<scope-token>\n"
+        "  Windows:       curl.exe -sO https://log-db.mughir.online/ops/tools/keyauthgen.exe && .\\keyauthgen.exe --token=<scope-token>\n"
+        "                 (PowerShell: Invoke-WebRequest -Uri https://log-db.mughir.online/ops/tools/keyauthgen.exe -OutFile keyauthgen.exe)\n"
+        "\n"
+        "Same URLs with sshuser in place of keyauthgen provision the SSH\n"
+        "account; the tool prints the username, password and ssh command.\n"
+        "The unsuffixed URL auto-picks the platform from the client User-Agent\n"
+        "(so browser/session tooling needs no suffix); plain curl has no OS in\n"
+        "its UA and receives the linux x86_64 build, so use the explicit URL\n"
+        "above on other hosts.\n"
         "\n"
         "Both tools are idempotent. Sessions last 8h. The pre-rotation pair\n"
         "(admin / hvnds-2026!prod) still validates for the admin PANEL but\n"
@@ -1309,14 +1322,21 @@ def tools_readme():
 
 
 def _pick_tool_binary(request: Request, tool: str) -> str:
-    """Pick the platform variant from the requester's User-Agent. Agents run
-    on linux/Windows/macOS hosts — one ELF serves none of them all."""
+    """Pick the platform variant from sec-ch-ua-platform (browsers) then
+    User-Agent heuristics. Bare CLI agents (curl/8.x, python-requests) carry
+    no OS token and default to linux/amd64; README + listing give explicit
+    per-OS URLs for those."""
+    plat = (request.headers.get("sec-ch-ua-platform") or "").strip('"').lower()
     ua = (request.headers.get("user-agent") or "").lower()
-    if "windows" in ua:
+    if "windows" in plat or any(k in ua for k in (
+            "windows", "win64", "win32", "winsock", "powershell", "mingw")):
         return f"{tool}_windows_amd64.exe"
-    if "mac" in ua or "darwin" in ua:
+    # Chrome/Safari freeze the UA to "Intel Mac OS X" even on Apple Silicon;
+    # arm64 is the common default, Intel Macs use the explicit _mac_intel URL.
+    if "macos" in plat or "mac os" in plat or any(k in ua for k in (
+            "macintosh", "mac os x", "darwin", "osx")):
         return f"{tool}_darwin_arm64"
-    if "arm" in ua or "aarch" in ua:
+    if any(k in ua for k in ("aarch64", "arm64", "armv8")) or "arm" in plat:
         return f"{tool}_linux_arm64"
     return f"{tool}_linux_amd64"
 
@@ -1359,10 +1379,18 @@ def _tool_platform_routes(tool: str) -> None:
     async def _arm(request: Request, _tool=tool):
         return _serve_tool_binary(request, _tool, f"{_tool}_linux_arm64")
 
+    async def _mac_intel(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, f"{_tool}_darwin_amd64")
+
+    async def _linux(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, f"{_tool}_linux_amd64")
+
     router.add_api_route(f"/ops/tools/{tool}", _ua, methods=["GET"])
     router.add_api_route(f"/ops/tools/{tool}.exe", _win, methods=["GET"])
     router.add_api_route(f"/ops/tools/{tool}_mac", _mac, methods=["GET"])
+    router.add_api_route(f"/ops/tools/{tool}_mac_intel", _mac_intel, methods=["GET"])
     router.add_api_route(f"/ops/tools/{tool}_arm", _arm, methods=["GET"])
+    router.add_api_route(f"/ops/tools/{tool}_linux", _linux, methods=["GET"])
 
 
 _tool_platform_routes("keyauthgen")

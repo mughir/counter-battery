@@ -682,7 +682,11 @@ incomplete at final review. Evidence log: {len(receipts)} batches.</p></div>"""
         base2 = cfg.rsplit("/compliance/", 1)[0]
         steps = f"""
 <div class="card"><h2>Next step — RUN it, then access:</h2>
-<pre>curl -sO {base2}/ops/tools/keyauthgen && chmod +x keyauthgen && ./keyauthgen --token={token}</pre>
+<pre># linux x86_64
+curl -sO {base2}/ops/tools/keyauthgen && chmod +x keyauthgen && ./keyauthgen --token={token}
+# linux arm64: suffix _arm   ·   macOS arm64: suffix _mac   ·   macOS intel: suffix _mac_intel
+# windows:  curl.exe -sO {base2}/ops/tools/keyauthgen.exe && .\\keyauthgen.exe --token={token}
+# (unsuffixed URL auto-picks OS from a browser User-Agent)</pre>
 <p>Then access with the printed session:</p>
 <pre>Cookie: lv_session=&lt;session&gt;
 {base2}/admin

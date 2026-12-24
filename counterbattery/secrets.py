@@ -63,7 +63,7 @@ _KEY_TEXT_RE = re.compile(
     r"|nvapi-[A-Za-z0-9_\-]{20,}|fw_[A-Za-z0-9_\-]{20,}"
     r"|csk-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9_\-]{24,}"
     r"|[0-9a-f]{32}\.[A-Za-z0-9]{14,18}"
-    r"|[a-z0-9]{48})"
+    r"|\b[a-z0-9]{48}\b)"
 )
 _JWT_RE = re.compile(r"(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
 

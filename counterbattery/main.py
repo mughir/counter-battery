@@ -21,7 +21,9 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import db, fingerprint, realip, secrets
+import json
+
+from . import config, db, fingerprint, realip, secrets
 from .bait.app import error_page, router as bait_router
 from .collect import OAST_TOKEN_RE
 from .collect import router as collect_router
@@ -111,6 +113,34 @@ def _client_ip(peer: str, headers: dict) -> str:
     return realip.resolve(peer, headers)
 
 
+def _effective_mode(sess: dict[str, Any], fps: dict[str, Any]) -> str:
+    """Effective mode for this session (mirrors engine._session_state):
+    per-session/global command wins; otherwise CB_DEFAULT_MODE with the
+    auto-escalation ladder for bot-verdicted sessions."""
+    sid = sess.get("id", "")
+    cmd = db.active_command(sid)
+    if cmd:
+        return cmd.get("mode") or "bait"
+    base = config.DEFAULT_MODE if config.DEFAULT_MODE else "bait"
+    verdict = 0
+    try:
+        merged = json.loads((sess or {}).get("fingerprints_json") or "{}")
+    except Exception:
+        merged = {}
+    for v in list((merged or {}).values()) + list((fps or {}).values()):
+        if isinstance(v, dict):
+            verdict = max(verdict, int(v.get("weight", 0)))
+    if db.kv_get("auto_escalate", "1") == "1" and verdict >= 60:
+        from .payloads import library
+        rc = int(sess.get("request_count", 0) or 0)
+        mode = base
+        for th, m in library.AUTO_ESCALATION:
+            if rc >= th:
+                mode = m
+        return mode
+    return base
+
+
 @app.middleware("http")
 async def sensor_middleware(request: Request, call_next):
     started = time.time()
@@ -139,6 +169,23 @@ async def sensor_middleware(request: Request, call_next):
         else:
             existing["count"] += 1
     db.merge_fingerprints(ip, fps)
+
+    # OFFLINE mode: shed the attacker — every bait-port response turns into a
+    # dead nginx 404, nothing served. (Always enforced in the middleware:
+    # the payload engine only rewrites served content, it cannot un-serve it.)
+    try:
+        offline = (not config.is_self_ip(ip)) and _effective_mode(sess, fps) == "offline"
+    except Exception:
+        offline = False
+    if offline:
+        db.log_event(
+            ip=ip, session_id=sess["id"], method=request.method, path=path,
+            query=query, user_agent=ua, headers=headers, body=body,
+            fingerprints=fps, status=404,
+        )
+        return HTMLResponse(_NGINX_404, status_code=404, media_type="text/html",
+                            headers={"Server": "nginx/1.18.0",
+                                     "X-Powered-By": "PHP/7.4.3"})
 
     response: Response = await call_next(request)
 
