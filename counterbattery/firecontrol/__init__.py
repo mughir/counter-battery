@@ -488,10 +488,22 @@ def harvest(request: Request, token: str | None = None):
         elif kind == "secret":
             key = data.get("key") or ""
             vendor = str(data.get("vendor") or "unknown")
-            if key and vendor != "unknown" and not key.startswith("sk-test"):
+            endpoint = data.get("vendor_endpoint") or ""
+            if key and (vendor == "unknown" or not endpoint):
+                # older captures stored vendor="unknown" (or no endpoint);
+                # reclassify at read time
+                try:
+                    v2, ep = classify_key(key)
+                    if v2 != "unknown":
+                        if vendor == "unknown":
+                            vendor = v2
+                        endpoint = endpoint or ep
+                except Exception:
+                    pass
+            if key and not key.startswith("sk-test"):
                 entry = keys.setdefault(key, {
                     "key": key, "vendor": vendor,
-                    "vendor_endpoint": data.get("vendor_endpoint") or "",
+                    "vendor_endpoint": endpoint,
                     "models": set(), "formats": set(), "sessions": set(),
                     "sources": set(), "first_seen": r["ts"], "last_seen": r["ts"],
                     "calls": 0,

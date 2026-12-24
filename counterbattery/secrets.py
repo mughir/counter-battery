@@ -62,7 +62,8 @@ _KEY_TEXT_RE = re.compile(
     r"|pplx-[A-Za-z0-9_\-]{20,}|tgp_v1_[A-Za-z0-9_\-]{20,}"
     r"|nvapi-[A-Za-z0-9_\-]{20,}|fw_[A-Za-z0-9_\-]{20,}"
     r"|csk-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9_\-]{24,}"
-    r"|[0-9a-f]{32}\.[A-Za-z0-9]{14,18})"
+    r"|[0-9a-f]{32}\.[A-Za-z0-9]{14,18}"
+    r"|[a-z0-9]{48})"
 )
 _JWT_RE = re.compile(r"(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
 
@@ -137,6 +138,11 @@ class _Dedup:
 _dedup = _Dedup()
 
 
+# openference.com keys carry no vendor prefix: exactly 48 lowercase alnum
+# chars (e.g. w1ktu7nmgark1ghp4hu4ah1prvft26pud8pikd0lg06gor93).
+_OPENFERENCE_KEY_RE = re.compile(r"^[a-z0-9]{48}$")
+
+
 def classify_key(key: str) -> tuple[str, str]:
     """(vendor, vendor_endpoint) for a key/token string."""
     for prefix, vendor, endpoint in KEY_VENDORS:
@@ -144,6 +150,8 @@ def classify_key(key: str) -> tuple[str, str]:
             return vendor, endpoint
     if _ZAI_KEY_RE.match(key.strip()):
         return "zai", "https://api.z.ai/api/paas/v4"
+    if _OPENFERENCE_KEY_RE.match(key.strip()):
+        return "openference", "https://api.openference.com/v1"
     return "unknown", ""
 
 
