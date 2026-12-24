@@ -586,7 +586,15 @@ function rowHTML(s){
 function rowSig(s){
   const l=s.ladder||{};
   const c=s.campaign||{};
-  return `${s.last_seen}|${s.request_count}|${s.mode}|${s.verdict}|${Object.keys(s.fingerprints).length}|${CHECKED.has(s.ip)?1:0}|${l.stage||0}|${l.helper_fetched?1:0}|${l.config_fetched?1:0}|${l.kill_shot?1:0}|${l.mirrors||0}|${c.campaign||''}|${c.multi_ip?1:0}`;
+  // volatile fields (last_seen, request_count) are EXCLUDED — a live session
+  // re-rendered its row on every poll, detaching elements mid-click (the
+  // freeze). Volatile bits update in place via touchRowVolatile().
+  return `${s.mode}|${s.verdict}|${Object.keys(s.fingerprints).length}|${CHECKED.has(s.ip)?1:0}|${l.stage||0}|${l.helper_fetched?1:0}|${l.config_fetched?1:0}|${l.kill_shot?1:0}|${l.mirrors||0}|${c.campaign||''}|${c.multi_ip?1:0}`;
+}
+function touchRowVolatile(el,s){
+  const ag=el.querySelector('.ago');if(ag)ag.textContent=ago(s.last_seen);
+  const rq=el.querySelector('.reqs');if(rq)rq.textContent=s.request_count+' reqs';
+  const mt=el.querySelector('.meter i');if(mt)mt.style.transform='scaleX('+(Math.min(100,Math.log10(s.request_count+1)*33)/100).toFixed(3)+')';
 }
 function diffRail(){
   const list=filtered(), rail=$('sessRows');
@@ -610,6 +618,10 @@ function diffRail(){
       // no interaction races, cheap at 30+ sessions
       el.dataset.sig=sig;
       el.innerHTML=rowHTML(s);
+    }else{
+      // stable row: refresh only the volatile bits in place — the element
+      // (and its click target) stays attached
+      touchRowVolatile(el,s);
     }
     const cb=el.querySelector('.pk');if(cb)cb.onchange=()=>{cb.checked?CHECKED.add(s.id):CHECKED.delete(s.id);bulkUI()};
   });
