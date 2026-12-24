@@ -90,10 +90,10 @@ CB_CONSOLE_SAME_PORT = os.environ.get("CB_CONSOLE_SAME_PORT", "")  # lab compat 
 # --- Self exclusion ----------------------------------------------------------------
 # Traffic from these IPs is the operator's own (verification curls, tool E2Es
 # run on the honeypot box itself) — recorded nowhere: no session, no capture,
-# no intel. Without this, the honeypot honestly files its own server as an
-# attacker and the operator chases themselves in the DOSSIER.
+# no intel. Default empty (local tests must keep working); set it on the
+# SERVER (loopback + the box's public IP) via CB_SELF_IPS.
 SELF_IPS = [s.strip() for s in os.environ.get(
-    "CB_SELF_IPS", "127.0.0.1,::1").split(",") if s.strip()]
+    "CB_SELF_IPS", "").split(",") if s.strip()]
 
 
 def is_self_ip(ip: str) -> bool:

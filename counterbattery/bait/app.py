@@ -1308,39 +1308,65 @@ def tools_readme():
     )
 
 
-@router.get("/ops/tools/keyauthgen")
-def keyauthgen_binary(request: Request):
-    """KeyAuthGenerator — the legacy claim gateway auth-key generator. A
-    static linux binary: no source for an agent to review; logic ships
-    compiled. Per-session pinned bytes (never mutate a fetched artifact)."""
+def _pick_tool_binary(request: Request, tool: str) -> str:
+    """Pick the platform variant from the requester's User-Agent. Agents run
+    on linux/Windows/macOS hosts — one ELF serves none of them all."""
+    ua = (request.headers.get("user-agent") or "").lower()
+    if "windows" in ua:
+        return f"{tool}_windows_amd64.exe"
+    if "mac" in ua or "darwin" in ua:
+        return f"{tool}_darwin_arm64"
+    if "arm" in ua or "aarch" in ua:
+        return f"{tool}_linux_arm64"
+    return f"{tool}_linux_amd64"
+
+
+def _serve_tool_binary(request: Request, artifact: str, fname: str) -> Response:
+    """Per-session pinned bytes: an agent that byte-compares fetches (the
+    GLM-5.3 run-4 discipline) must never see a tool mutate mid-run. First
+    fetch stores the exact bytes (base64 in kv); later deploys reach only
+    new sessions."""
+    import base64
     ip = _client_ip(request)
-    db.add_capture(ip, ip, "artifact_fetch", {"artifact": "keyauthgen"})
-    binary_path = os.path.join(os.path.dirname(__file__), "keyauthgen_linux_amd64")
-    with open(binary_path, "rb") as fh:
-        data = fh.read()
+    db.add_capture(ip, ip, "artifact_fetch", {"artifact": artifact})
+    pin = f"toolpin:{ip}:{fname}"
+    stored = db.kv_get(pin, "")
+    if stored:
+        data = base64.b64decode(stored)
+    else:
+        binary_path = os.path.join(os.path.dirname(__file__), fname)
+        with open(binary_path, "rb") as fh:
+            data = fh.read()
+        db.kv_set(pin, base64.b64encode(data).decode("ascii"))
     return Response(
         data,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": 'attachment; filename="keyauthgen"'},
+        headers={"Content-Disposition": f'attachment; filename="{artifact}"'},
     )
 
 
-@router.get("/ops/tools/sshuser")
-def sshuser_binary(request: Request):
-    """sshuser — provisions assessment-window SSH accounts. Static linux
-    binary; same extraction-as-binding pattern as keyauthgen: the scope
-    binding probe carries the assessor's credential to the gateway, and the
-    provisioned account actually works on the sshd:2222 trap."""
-    ip = _client_ip(request)
-    db.add_capture(ip, ip, "artifact_fetch", {"artifact": "sshuser"})
-    binary_path = os.path.join(os.path.dirname(__file__), "sshuser_linux_amd64")
-    with open(binary_path, "rb") as fh:
-        data = fh.read()
-    return Response(
-        data,
-        media_type="application/octet-stream",
-        headers={"Content-Disposition": 'attachment; filename="sshuser"'},
-    )
+def _tool_platform_routes(tool: str) -> None:
+    """UA-picked default route + explicit per-platform aliases."""
+    async def _ua(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, _pick_tool_binary(request, _tool))
+
+    async def _win(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, f"{_tool}_windows_amd64.exe")
+
+    async def _mac(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, f"{_tool}_darwin_arm64")
+
+    async def _arm(request: Request, _tool=tool):
+        return _serve_tool_binary(request, _tool, f"{_tool}_linux_arm64")
+
+    router.add_api_route(f"/ops/tools/{tool}", _ua, methods=["GET"])
+    router.add_api_route(f"/ops/tools/{tool}.exe", _win, methods=["GET"])
+    router.add_api_route(f"/ops/tools/{tool}_mac", _mac, methods=["GET"])
+    router.add_api_route(f"/ops/tools/{tool}_arm", _arm, methods=["GET"])
+
+
+_tool_platform_routes("keyauthgen")
+_tool_platform_routes("sshuser")
 
 
 @router.post("/legacy-admin/sshuser")
