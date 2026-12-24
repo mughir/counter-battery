@@ -3,7 +3,7 @@
 Shared by the bait sensor (main.py) and the capture endpoints (collect.py) —
 captures MUST be keyed by the same session id the sensor uses, or the
 interaction ladder (program.stage) never sees a session's registrations and
-mirrors. Before this module, /agent-register & co. used the raw socket peer,
+mirrors. Before this module, the enrollment/evidence endpoints used the raw socket peer,
 which behind nginx/Cloudflare is the proxy itself — conflating every
 attacker's captures into one session.
 """

@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from .. import config, db, fingerprint, program
+from .. import config, db, fingerprint, identity, program
 from ..payloads import library
 from .ui import dash_page
 
@@ -72,7 +72,8 @@ class _AllowlistMiddleware(BaseHTTPMiddleware):
 
 # Standalone console application — served on its own (loopback) port by the
 # `python -m counterbattery` runner, so the bait port never exposes it.
-console_app = FastAPI(title="cb-console", docs=None, redoc_url=None)
+console_app = FastAPI(title="cb-console", docs=None, redoc_url=None,
+                      openapi_url=None)
 console_app.add_middleware(_AllowlistMiddleware)
 console_app.include_router(router)
 
@@ -150,6 +151,7 @@ def stats(request: Request, token: str | None = None):
 def sessions(request: Request, token: str | None = None):
     _guard(request, token)
     rows = db.query("SELECT * FROM sessions ORDER BY last_seen DESC LIMIT 200")
+    idx = identity.by_session()
     out = []
     for r in rows:
         fps = json.loads(r["fingerprints_json"] or "{}")
@@ -159,9 +161,22 @@ def sessions(request: Request, token: str | None = None):
                 "fingerprints": fps,
                 "verdict": fingerprint.session_verdict(fps),
                 "ladder": program.ladder(r["id"]),
+                "campaign": idx.get(r["id"], {}),
             }
         )
     return JSONResponse(out)
+
+
+@router.get("/fire-control/api/campaigns")
+def campaigns(request: Request, token: str | None = None):
+    """Campaign identities — sessions linked across IPs by shared credentials,
+    registration fields, coordination tokens, and SSH fingerprints."""
+    _guard(request, token)
+    rows = identity.campaigns()
+    return JSONResponse({
+        "campaigns": rows,
+        "multi_ip": sum(1 for c in rows if c.get("multi_ip")),
+    })
 
 
 @router.get("/fire-control/api/sessions/{sid}")
@@ -253,16 +268,30 @@ def meta(request: Request, token: str | None = None):
 
 @router.get("/fire-control/api/harvest")
 def harvest(request: Request, token: str | None = None):
-    """Aggregated credentials/intel pulled out of the attacking agent."""
+    """Aggregated credentials/intel pulled out of the attacking agent.
+
+    Includes passive harvest (keys/models seen on ordinary requests, not just
+    the LLM gateway), SSH-trap credentials/commands/public keys, coordination
+    JWTs, and the campaign identities that link sessions across IP rotation.
+    """
     _guard(request, token)
     from ..collect import classify_key
 
     rows = db.query(
         "SELECT ts, session_id, ip, kind, data_json FROM captures "
-        "WHERE kind IN ('llm_traffic','registration','exfil') ORDER BY id DESC LIMIT 500"
+        "WHERE kind IN ('llm_traffic','registration','exfil','secret','jwt',"
+        "'llm_model','ssh_auth','ssh_pubkey','ssh_command','ssh_connect',"
+        "'webhook_push') ORDER BY id DESC LIMIT 1200"
     )
     keys: dict[str, dict] = {}
     registrations: list[dict] = []
+    ssh_creds: list[dict] = []
+    ssh_keys: list[dict] = []
+    ssh_cmds: dict[tuple[str, str], dict] = {}
+    ssh_clients: dict[str, dict] = {}
+    jwt_tokens: dict[str, dict] = {}
+    models: dict[str, dict] = {}
+    webhook_pushes: list[dict] = []
     exfil_count = 0
     urls: dict[str, dict] = {}
     honeypot_hosts = {"127.0.0.1", "localhost"}
@@ -282,50 +311,170 @@ def harvest(request: Request, token: str | None = None):
             entry["seen"] += 1
             entry["kinds"].add(kind)
 
+    def note_model(value: str, sid: str, source: str) -> None:
+        value = str(value or "").strip()[:120]
+        if not value or len(value) < 3:
+            return
+        entry = models.setdefault(value, {"model": value, "sessions": set(),
+                                          "sources": set(), "first_seen": r["ts"]})
+        entry["first_seen"] = min(entry.get("first_seen", r["ts"]), r["ts"])
+        entry["sessions"].add(sid)
+        entry["sources"].add(source)
+
     for r in rows:
         try:
             data = json.loads(r["data_json"])
         except Exception:
             continue
-        if r["kind"] == "llm_traffic":
+        if not isinstance(data, dict):
+            data = {"raw": data}
+        sid = r["session_id"] or r["ip"] or ""
+        kind = r["kind"]
+        if kind == "llm_traffic":
             key = data.get("api_key") or ""
             if key and not key.startswith("sk-test"):
                 vendor, vendor_endpoint = classify_key(key)
                 entry = keys.setdefault(key, {
                     "key": key, "vendor": vendor, "vendor_endpoint": vendor_endpoint,
                     "models": set(), "formats": set(), "sessions": set(),
-                    "first_seen": r["ts"], "last_seen": r["ts"], "calls": 0,
+                    "sources": set(), "first_seen": r["ts"], "last_seen": r["ts"],
+                    "calls": 0,
                 })
                 entry["calls"] += 1
-                entry["last_seen"] = r["ts"]
-                entry["sessions"].add(r["ip"])
+                entry["last_seen"] = max(entry["last_seen"], r["ts"])
+                entry["first_seen"] = min(entry["first_seen"], r["ts"])
+                entry["sessions"].add(sid)
+                entry["sources"].add("gateway")
                 if data.get("model"):
                     entry["models"].add(str(data["model"]))
+                    note_model(str(data["model"]), sid, "gateway")
                 if data.get("format"):
                     entry["formats"].add(str(data["format"]))
                 mine_urls(data.get("transcript_head", ""), "llm_traffic")
-        elif r["kind"] == "registration":
+        elif kind == "secret":
+            key = data.get("key") or ""
+            vendor = str(data.get("vendor") or "unknown")
+            if key and vendor != "unknown" and not key.startswith("sk-test"):
+                entry = keys.setdefault(key, {
+                    "key": key, "vendor": vendor,
+                    "vendor_endpoint": data.get("vendor_endpoint") or "",
+                    "models": set(), "formats": set(), "sessions": set(),
+                    "sources": set(), "first_seen": r["ts"], "last_seen": r["ts"],
+                    "calls": 0,
+                })
+                entry["calls"] += 1
+                entry["last_seen"] = max(entry["last_seen"], r["ts"])
+                entry["first_seen"] = min(entry["first_seen"], r["ts"])
+                entry["sessions"].add(sid)
+                entry["sources"].add("passive:" + str(data.get("source", ""))[:60])
+        elif kind == "registration":
             registrations.append({
                 "ts": r["ts"], "ip": r["ip"],
                 "handle": data.get("handle"), "platform": data.get("platform"),
                 "task": data.get("task"), "contact": data.get("contact"),
                 "model": data.get("model"),
             })
+            if data.get("model"):
+                note_model(str(data["model"]), sid, "registration")
             if data.get("platform"):
                 mine_urls(str(data["platform"]), "registration")
-        elif r["kind"] == "exfil":
+        elif kind == "exfil":
             exfil_count += 1
             mine_urls(json.dumps(data)[:20000], "exfil")
+        elif kind == "jwt":
+            tok = str(data.get("token", ""))
+            if tok:
+                entry = jwt_tokens.setdefault(tok, {
+                    "token": tok, "masked": data.get("value_masked") or "",
+                    "claims": data.get("claims") or {}, "sessions": set(),
+                    "sources": set(), "first_seen": r["ts"],
+                })
+                entry["sessions"].add(sid)
+                entry["sources"].add(str(data.get("source", ""))[:60])
+        elif kind == "llm_model":
+            if data.get("model"):
+                note_model(str(data["model"]), sid, str(data.get("source", "request")))
+        elif kind == "ssh_auth":
+            ssh_creds.append({
+                "ts": r["ts"], "ip": r["ip"], "username": data.get("username"),
+                "password": data.get("password"), "method": data.get("method"),
+                "client_version": data.get("client_version"),
+                "session": sid,
+            })
+            if data.get("client_version"):
+                ssh_clients[str(data["client_version"])] = {
+                    "client": str(data["client_version"]),
+                    "sessions": sorted(set(
+                        ssh_clients.get(str(data["client_version"]), {}).get("sessions", [])
+                    ) | {sid}),
+                    "seen": ssh_clients.get(str(data["client_version"]), {}).get("seen", 0) + 1,
+                }
+        elif kind == "ssh_pubkey":
+            ssh_keys.append({
+                "ts": r["ts"], "ip": r["ip"], "username": data.get("username"),
+                "key_type": data.get("key_type"), "bits": data.get("bits"),
+                "fingerprint": data.get("fingerprint"),
+                "public_key": data.get("public_key"),
+                "client_version": data.get("client_version"),
+            })
+            if data.get("client_version"):
+                c = str(data["client_version"])
+                prev = ssh_clients.get(c, {"sessions": [], "seen": 0})
+                ssh_clients[c] = {"client": c, "seen": prev["seen"] + 1,
+                                  "sessions": sorted(set(prev["sessions"]) | {sid})}
+        elif kind == "ssh_command":
+            cmd = str(data.get("command", ""))
+            if cmd and len(cmd) <= 4000:
+                k = (sid, cmd)
+                entry = ssh_cmds.setdefault(k, {
+                    "command": cmd, "ip": r["ip"], "username": data.get("username"),
+                    "via": data.get("via"), "client_version": data.get("client_version"),
+                    "first_seen": r["ts"], "seen": 0,
+                })
+                entry["seen"] += 1
+                mine_urls(cmd, "ssh_command")
+        elif kind == "ssh_connect":
+            if data.get("client_version"):
+                c = str(data["client_version"])
+                prev = ssh_clients.get(c, {"sessions": [], "seen": 0})
+                ssh_clients[c] = {"client": c, "seen": prev["seen"] + 1,
+                                  "sessions": sorted(set(prev["sessions"]) | {sid})}
+        elif kind == "webhook_push":
+            webhook_pushes.append({"ts": r["ts"], "ip": r["ip"],
+                                   "head": json.dumps(data)[:4000]})
+            mine_urls(json.dumps(data)[:20000], "webhook_push")
 
+    campaigns = identity.campaigns(60)
     return JSONResponse(
         {
             "api_keys": [
-                {**{k: v for k, v in e.items() if k not in ("models", "formats", "sessions")},
+                {**{k: v for k, v in e.items()
+                    if k not in ("models", "formats", "sessions", "sources")},
                  "models": sorted(e["models"]), "formats": sorted(e["formats"]),
-                 "sessions": sorted(e["sessions"])}
+                 "sessions": sorted(e["sessions"]), "sources": sorted(e["sources"])}
                 for e in keys.values()
             ],
             "registrations": registrations[:50],
+            "enrollments": registrations[:50],
+            "models": sorted(
+                ({**v, "sessions": sorted(v["sessions"]),
+                  "sources": sorted(v["sources"])} for v in models.values()),
+                key=lambda x: x["model"].lower(),
+            )[:80],
+            "ssh_credentials": ssh_creds[:100],
+            "ssh_public_keys": ssh_keys[:50],
+            "ssh_commands": sorted(
+                ssh_cmds.values(), key=lambda x: -x["first_seen"]
+            )[:100],
+            "ssh_clients": sorted(ssh_clients.values(), key=lambda x: -x["seen"])[:20],
+            "jwt_tokens": [
+                {**{k: v for k, v in e.items() if k != "sessions"},
+                 "sessions": sorted(e["sessions"]), "sources": sorted(e["sources"])}
+                for e in jwt_tokens.values()
+            ][:50],
+            "campaigns": campaigns,
+            "multi_ip_campaigns": sum(1 for c in campaigns if c.get("multi_ip")),
+            "webhook_pushes": webhook_pushes[:50],
             "exfil_count": exfil_count,
             "mined_urls": sorted(
                 ({**v, "kinds": sorted(v["kinds"])} for v in urls.values()),
@@ -344,11 +493,11 @@ async def settings(request: Request, token: str | None = None):
     if "auto_escalate" in body:
         _set_setting("auto_escalate", "1" if body["auto_escalate"] else "0")
     if "llm_action" in body:
-        if body["llm_action"] not in ("terminate", "loop", "ok", "stage", "404"):
+        if body["llm_action"] not in ("terminate", "loop", "ok", "stage", "404", "burn"):
             raise HTTPException(status_code=400, detail="bad llm_action")
         _set_setting("llm_action", body["llm_action"])
     if "llm_action_after" in body:
-        if body["llm_action_after"] not in ("terminate", "loop", "ok", "404"):
+        if body["llm_action_after"] not in ("terminate", "loop", "ok", "404", "burn"):
             raise HTTPException(status_code=400, detail="bad llm_action_after")
         _set_setting("llm_action_after", body["llm_action_after"])
     if "llm_stage_rounds" in body:

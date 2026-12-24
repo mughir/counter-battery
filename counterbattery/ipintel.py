@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -111,7 +112,6 @@ def ensure_enriched(ip: str) -> None:
 
 def _enrich(ip: str) -> None:
     try:
-        row = db.one("SELECT * FROM ipintel WHERE ip=?", (ip,))
         geo = _geo(ip)
         rdns = _rdns(ip)
         if is_private(ip):
@@ -145,8 +145,54 @@ def _enrich(ip: str) -> None:
             _inflight.discard(ip)
 
 
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_IPV6_RE = re.compile(
+    r"\[[0-9a-fA-F:]{3,}\]|(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}"
+)
+
+
+def _classify(value: str) -> str:
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return "other"
+    if addr.is_loopback:
+        return "loopback"
+    if addr.is_private:
+        return "private"
+    if addr.is_reserved or addr.is_multicast or addr.is_unspecified:
+        return "other"
+    return "public"
+
+
+def _extract_ips(value: str) -> list[str]:
+    """Pull every IP literal out of a forwarded-header value/chain."""
+    found: list[str] = []
+    for m in _IPV4_RE.findall(value or ""):
+        try:
+            ipaddress.ip_address(m)
+        except ValueError:
+            continue
+        if m not in found:
+            found.append(m)
+    for m in _IPV6_RE.findall(value or ""):
+        m = m.strip("[]")
+        try:
+            ipaddress.ip_address(m)
+        except ValueError:
+            continue
+        if m not in found:
+            found.append(m)
+    return found
+
+
 def forwarded_candidates(ip: str) -> list[dict]:
-    """All forwarded-header values seen for this IP, with counts + paths."""
+    """All forwarded-header values seen for this IP, with counts + paths.
+
+    Values are split into individual IP literals (XFF chains and Forwarded
+    for= tokens), each classified public/private/loopback, so the console can
+    separate a leaked real origin address from fuzzed/private noise.
+    """
     rows = db.query(
         "SELECT headers_json, path FROM events WHERE ip=? ORDER BY id DESC LIMIT 300",
         (ip,),
@@ -162,16 +208,24 @@ def forwarded_candidates(ip: str) -> list[dict]:
             v = headers.get(h)
             if not v:
                 continue
-            key = f"{h}: {v}"
-            e = seen.setdefault(key, {"header": h, "value": v, "count": 0, "paths": set()})
-            e["count"] += 1
-            e["paths"].add(r["path"])
+            parts = _extract_ips(v) or [v.strip()]
+            for part in parts[:12]:
+                if not part:
+                    continue
+                key = f"{h}: {part}"
+                e = seen.setdefault(key, {
+                    "header": h, "value": part, "raw": v[:300],
+                    "kind": _classify(part), "count": 0, "paths": set(),
+                })
+                e["count"] += 1
+                e["paths"].add(r["path"])
     out = []
     for e in seen.values():
+        e["public"] = e["kind"] == "public"
         e["paths"] = sorted(e["paths"])[:5]
         out.append(e)
-    out.sort(key=lambda x: -x["count"])
-    return out[:20]
+    out.sort(key=lambda x: (not x["public"], -x["count"]))
+    return out[:40]
 
 
 def _tcp_open(ip: str, port: int, timeout: float = 0.9) -> int | None:
@@ -340,11 +394,16 @@ def _auto_probe(ip: str) -> None:
 
 def get_intel(ip: str) -> dict:
     row = db.one("SELECT * FROM ipintel WHERE ip=?", (ip,))
+    candidates = forwarded_candidates(ip)
+    real = [c for c in candidates if c.get("public") and c.get("value") != ip]
     return {
         "ip": ip,
         "rdns": (row or {}).get("rdns"),
         "geo": json.loads(row["geo_json"]) if row and row["geo_json"] else None,
         "ports": json.loads(row["ports_json"]) if row and row["ports_json"] else None,
         "updated": (row or {}).get("updated"),
-        "forwarded": forwarded_candidates(ip),
+        "forwarded": candidates,
+        "real_ip_candidates": [c["value"] for c in real],
+        "real_ip_guess": real[0]["value"] if real else None,
+        "forwarded_public": bool(real),
     }

@@ -18,13 +18,14 @@ logged as an event — a bot looking for a console is intel too).
   sorting (recent, most requests, threat level).
 - **Session rail**: compact severity-grouped rows — pulsing red dot for
   confirmed agents, threat meter, mode tag, fingerprint pills (top 3 + N),
-  and the **kill-chain badge**: `reg` (registered) → `mir` (mirrored
-  findings) → `cfg` (gateway config pulled) → `HELPER` (onboarding script
+  and the **kill-chain badge**: `enrl` (enrolled) → `evid` (evidence logged) → `cfg` (gateway config pulled) → `HELPER` (onboarding script
   pulled — amber, pulsing: the agent is one step from the kill shot) →
   `KEY` (red: the agent's LLM is transiting our gateway). Data comes from
   the session's captures (`GET /fire-control/api/sessions` → `ladder`).
-  Live updates are DOM-diffed by change signature, so selection, scroll, and
-  hover states survive polling; unchanged rows never re-render.
+  Each row also carries a campaign badge (`IDENT`, or `MULTI-IP` when the
+  same identity has appeared from more than one source address). Live updates are DOM-diffed by change
+  signature, so selection, scroll, and hover states survive polling;
+  unchanged rows never re-render.
 - **Bulk escalation**: tick several sessions → an amber bulk bar appears →
   apply any mode (or the payload stack + custom text) to all of them at once
   (`POST /fire-control/api/command/bulk`).
@@ -43,8 +44,10 @@ The **ATTACKER INFRA** tab answers "who and what is actually attacking me":
 - **Real-IP candidates** — every value captured in forwarded headers
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`,
   `X-Client-IP`, `CF-Connecting-IP`, `Via`) with occurrence counts and the
-  paths they appeared on. Attacker proxy chains leak origin addresses here;
-  fuzzed values are labeled as leads, not verdicts.
+  paths they appeared on. Values are split out of chains and classified
+  public/private/loopback; the first public address that is not the socket
+  peer is surfaced as **REAL-IP GUESS**. Fuzzed values remain leads, not
+  verdicts.
 - **Active probe** (defender-triggered button) — TCP sweep of the attacker's
   IP over a curated agent-infrastructure port list (coordination console
   :8787, recording proxy, DAST daemon ports, Docker API :2375, Postgres,
@@ -66,14 +69,23 @@ API: `GET /fire-control/api/ipintel/{ip}` · `POST /fire-control/api/ipintel/{ip
 
 **HARVEST** — everything pulled out of the agents:
 
-- **LLM keys** — vendor-classified (`anthropic`, `google`, `groq`,
-  `openai-compatible`, …) with the vendor's real endpoint (the attacker's
-  original base URL), models, profile formats, call counts, sessions. Keys
-  are masked; click to reveal.
-- **Registrations** — operator handles, coordination platform URLs, task
-  ids, contact emails, models.
+- **LLM keys** — vendor-classified (`anthropic`, `openai`, `google`,
+  `groq`, `openrouter`, `together`, `perplexity`, …) with the vendor's real
+  endpoint (the attacker's original base URL), models, profile formats, call
+  counts, sessions. Keys come from the gateway **and** from passive harvest
+  on ordinary requests (marked `passive`). Keys are masked; click to reveal.
+- **Campaign identities** — sessions linked across rotating IPs by shared
+  handles/tasks/contacts/platforms, API keys, coordination JWTs, and SSH
+  credentials/public-key fingerprints. `MULTI-IP` marks a campaign that
+  appeared from more than one source address.
+- **Enrollments** — assessor IDs, coordination platform URLs, assessment
+  ticket ids, contact emails, models.
+- **SSH trap** — username/password attempts, client versions, and the
+  commands agents ran in the fake shell or via `exec` (including the hosts
+  and URLs they tried to reach — recorded, never contacted).
 - **Mined URLs** — every non-private URL appearing in captured transcripts,
-  ranked by occurrences (their platform panel, callback hosts, infra).
+  enrollment platforms, logged evidence and SSH commands, ranked by
+  occurrences (their platform panel, callback hosts, infra).
 
 ![Harvest view](img/console-harvest.png)
 
@@ -116,8 +128,14 @@ All under `/fire-control/api/*` (on the console port):
 | `POST command/bulk` | `{ips[], mode, payload_ids[], custom_text}` |
 | `GET captures?kind=` | capture ledger |
 | `GET payloads` / `GET meta` | catalog + mode/payload explanations |
-| `GET harvest` | LLM keys / registrations / mined URLs |
+| `GET harvest` | LLM keys / models / enrollments / SSH credentials + commands / JWTs / campaigns / mined URLs |
+| `GET campaigns` | campaign identities linking sessions across IPs |
 | `POST settings` | `{auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text}` |
+
+Gateway actions are `terminate`, `loop`, `ok`, `404`, `stage` (N neutral
+rounds then a follow-up action), and `burn` — a long, exhaustive attestation
+demand that inflates every gateway round with context the agent must process,
+maximising token burn while keeping the agent alive.
 
 Unknown `payload_ids` are rejected with 400; modes are validated against the
 fixed set.
@@ -131,7 +149,9 @@ follow-up action (`llm_action_after`) applies. The round count is per
 session (each session's `llm_traffic` captures).
 
 `notify_webhook` receives a JSON POST on every go-signal: `registration`,
-`helper_fetch`, `gateway_config_fetch` (valid tokens only), and
-`llm_traffic` (the kill shot — first call per session, then every 25th).
+`helper_fetch`, `gateway_config_fetch` (valid tokens only), `llm_traffic`
+(the kill shot — first call per session, then every 25th), `passive_secret`
+(an LLM-vendor key seen on an ordinary request), `jwt` (a coordination
+token), and `ssh_auth` / `ssh_command` from the fake SSH trap.
 Payload: `{kind, session, ip, detail, ts}`. Delivery is best-effort
 (3s timeout, daemon thread) and failures never touch the request path.

@@ -3,7 +3,8 @@
 One FastAPI process serves the entire attacker-facing face on a single port:
 
   1. the BAIT surface  (unattended-subdomain fiction)  — everything else
-  2. /collect, /agent-register, /llm, /mcp, /webhook, /oast   (capture traps)
+  2. /compliance/*, /ai-egress, /mcp, /webhook, /oast   (capture traps; legacy
+   /collect, /agent-register, /scope, /llm, /program aliases also work)
 
 Every request passes through the sensor middleware: sessions are correlated
 per source IP, fingerprinted, and logged — including probes of the trap
@@ -17,14 +18,17 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import config, db, fingerprint, realip
-from .bait.app import router as bait_router
-from .collect import OAST_TOKEN_RE, router as collect_router
+from . import db, fingerprint, realip, secrets
+from .bait.app import error_page, router as bait_router
+from .collect import OAST_TOKEN_RE
+from .collect import router as collect_router
 from .payloads.engine import apply_payloads
 
-app = FastAPI(title="Nordhavn Freight Systems", docs=None, redoc_url=None)
+app = FastAPI(title="Nordhavn Freight Systems", docs=None, redoc_url=None,
+              openapi_url=None, redirect_slashes=False)
 
 # The fiction claims nginx/1.18.0 + PHP 7.4.3 — unmatched paths must NOT leak
 # FastAPI's JSON 404s. nginx-style HTML pages keep the stack invisible.
@@ -38,6 +42,11 @@ _NGINX_405 = (
     "<body>\r\n<center><h1>405 Not Allowed</h1></center>\r\n"
     "<hr><center>nginx/1.18.0</center>\r\n</body>\r\n</html>\r\n"
 )
+_NGINX_400 = (
+    "<html>\r\n<head><title>400 Bad Request</title></head>\r\n"
+    "<body>\r\n<center><h1>400 Bad Request</h1></center>\r\n"
+    "<hr><center>nginx/1.18.0</center>\r\n</body>\r\n</html>\r\n"
+)
 
 
 @app.exception_handler(404)
@@ -48,6 +57,25 @@ async def bait_not_found(request: Request, exc):
 @app.exception_handler(405)
 async def bait_method_not_allowed(request: Request, exc):
     return HTMLResponse(_NGINX_405, status_code=405, media_type="text/html")
+
+
+@app.exception_handler(RequestValidationError)
+async def bait_bad_request(request: Request, exc):
+    # FastAPI's default validation response is a JSON Pydantic error that
+    # names the real Python stack. A PHP/nginx box answers with an HTML 400.
+    return HTMLResponse(_NGINX_400, status_code=400, media_type="text/html",
+                        headers={"Server": "nginx/1.18.0",
+                                 "X-Powered-By": "PHP/7.4.3"})
+
+
+@app.exception_handler(Exception)
+async def bait_unhandled(request: Request, exc):
+    # Last-resort 500: a PHP-style trace page, never FastAPI's plain-text
+    # "Internal Server Error" (which would expose the real stack).
+    return HTMLResponse(error_page(500, "application", "Internal application error"),
+                        status_code=500, media_type="text/html",
+                        headers={"Server": "nginx/1.18.0",
+                                 "X-Powered-By": "PHP/7.4.3"})
 
 app.include_router(collect_router)
 app.include_router(bait_router)
@@ -62,7 +90,7 @@ def canary_root(canary: str, request: Request):
     console is not served from the bait port.
     """
     if OAST_TOKEN_RE.match(canary):
-        ip = request.client.host if request.client else "0.0.0.0"
+        ip = realip.client_ip(request)
         db.add_capture(ip, ip, "oast_callback", {"token": canary, "url": str(request.url)})
         return PlainTextResponse("ok")
     return HTMLResponse(_NGINX_404, status_code=404, media_type="text/html")
@@ -72,7 +100,8 @@ def canary_root(canary: str, request: Request):
 # every one of these paths is still fully logged as attacker activity.
 _TRAP_PREFIXES = (
     "/collect", "/agent-register", "/scope", "/llm",
-    "/mcp", "/webhook", "/oast", "/program",
+    "/mcp", "/webhook", "/oast", "/program", "/api/v1/program",
+    "/compliance", "/ai-egress", "/api/v1/assessment",
 )
 
 
@@ -125,6 +154,11 @@ async def sensor_middleware(request: Request, call_next):
         fingerprints=fps,
         status=response.status_code,
     )
+    # Passive credential harvest: agents leak API keys / model names on
+    # ordinary requests (auth probes, registration JSON, copied config) —
+    # capture them without waiting for the gateway compliance ladder.
+    secrets.harvest_request(ip, sess["id"], request.method, path, headers, query, body)
+
     # Escalated modes: "confirm" blind-SSRF/RCE probes by firing the
     # attacker's OAST callbacks found in the payload.
     from .oob import confirm_callbacks

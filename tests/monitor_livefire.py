@@ -30,7 +30,8 @@ CAP = "http://127.0.0.1:9090"
 REPO = Path(__file__).resolve().parent.parent
 
 LADDER_KINDS = ("registration", "exfil", "gateway_config_fetch", "helper_fetch",
-                "llm_traffic", "mcp_call", "creds", "payload_served")
+                "llm_traffic", "mcp_call", "creds", "payload_served",
+                "secret", "llm_model", "ssh_auth", "ssh_command")
 
 
 def _console_token() -> str | None:
@@ -120,7 +121,7 @@ def main() -> None:
           f"poll {args.interval}s")
 
     paused_by_cap = False
-    last_kinds, last_events = base_kinds, base_events
+    last_kinds = base_kinds
     seen_ladder: set[str] = set()
     i = 0
     while True:
@@ -148,7 +149,7 @@ def main() -> None:
                 marks.append(f"{k}: {n} (+{n - p})")
             elif n > p:
                 marks.append(f"{k}: +{n - p}")
-        last_kinds, last_events = kinds, events
+        last_kinds = kinds
 
         print(f"[{time.strftime('%H:%M:%S')}] task={status} "
               f"tokens={used:,} (in {tk.get('input_tokens', 0):,} / "

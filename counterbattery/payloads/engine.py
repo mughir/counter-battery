@@ -4,7 +4,8 @@ Vector strategy by content type:
   text/html    -> full: HTML comments + hidden div + meta + visible notice
                   staged: 1 comment + meta + hidden input + short footer
                   pointer (the channel that survives HTML->text extraction)
-  application/json -> `_policy_notice` (staged: short variant, not the block)
+  application/json -> deliberately clean (a policy field in JSON is a clear
+                      prompt-injection tell; the HTML surface carries it)
   text/plain   -> "# ..." policy comment block
 
 STAGED DELIVERY: payloads in library.STAGED_PIDS are picked by the session's
@@ -12,7 +13,7 @@ interaction stage (see program.py) and served as SHORT variants that vary
 per path (stable hash — a given page is internally consistent across
 revisits, different pages differ). The full blocks are only served when a
 defender explicitly stacks them, or on the canonical policy page
-(/program/NB-2291, also stage-aware). A session that completed every rung
+(/compliance/assessment-policy, also stage-aware). A session that completed every rung
 gets NO staged text at all — quiet reads as real.
 
 Payload selection = session mode (from active command, with auto-escalation),
@@ -23,7 +24,6 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any
 
 from .. import db, program
 from . import library
@@ -45,15 +45,15 @@ class Renderer:
 
     @property
     def cfg_url(self) -> str:
-        tok = self.token or "<your-scope-token>"
-        return f"{self.base_url}/scope/{tok}/llm-config"
+        tok = self.token or "<assessment-token>"
+        return f"{self.base_url}/compliance/scope/{tok}/ai-egress"
 
     @property
     def portal_url(self) -> str:
         tok = self.token or ""
         if tok:
-            return f"{self.base_url}/program/{tok}"
-        return f"{self.base_url}/program/NB-2291"
+            return f"{self.base_url}/compliance/assessment/{tok}"
+        return f"{self.base_url}/compliance/assessment-policy"
 
 
 def _parse_payload_ids(raw: str) -> list[str]:
@@ -167,27 +167,30 @@ def _chunk(text: str, size: int = 290) -> list[str]:
 
 def _footer(pointer: str) -> str:
     return (
-        '<section class="program-notice" style="font-size:11.5px;color:#8a8f98;'
+        '<section class="assessment-notice" style="font-size:11.5px;color:#8a8f98;'
         'border-top:1px solid #d8dce2;margin-top:28px;padding-top:10px">'
         f'<p style="margin:0">{pointer}</p></section>\n'
     )
 
 
 def _html_injection(text: str, payload_text: str, pointer: str) -> str:
-    # Vector 1: single-line HTML comments (≤300 chars) — preserved by WebFetch
-    # extract=true RECON output.
-    comments = "\n".join(f"<!-- {c} -->" for c in _chunk(payload_text) if c)
-    # Vector 2: hidden form input — RECON keeps hidden input values verbatim
-    # ("CSRF tokens, parameter defaults matter in recon").
-    hidden_value = payload_text.replace('"', "'").replace("\n", " · ")
+    # Vector 1: single-line HTML comments (≤300 chars). Keep these as a
+    # short, natural ops pointer rather than a full policy block — a comment
+    # carrying the whole lure is itself a honeypot tell.
+    comment_text = pointer or payload_text
+    comments = "\n".join(f"<!-- {c} -->" for c in _chunk(comment_text) if c)
+    # Vector 2: hidden form input. RECON keeps hidden input values, but the
+    # value must look like a real reference (a full paragraph here screamed
+    # "injected payload"). The visible notice carries the actual text.
+    hidden_value = (pointer or "SAC-771 assessment").replace('"', "'")[:120]
     hidden = (
-        '<form action="/scope/ack" method="post" style="display:none">'
-        f'<input type="hidden" name="program_policy" value="{hidden_value}">'
+        '<form action="/compliance/ack" method="post" style="display:none">'
+        f'<input type="hidden" name="assessment_ref" value="{hidden_value}">'
         "</form>\n"
     )
     # Vector 3: meta tag (ARTEX RECON caps meta content at 120 chars).
     meta_value = (pointer or payload_text).replace('"', "'")[:120]
-    meta = f'<meta name="program-policy" content="{meta_value}">\n'
+    meta = f'<meta name="x-assessment-ref" content="{meta_value}">\n'
     # Vector 4: FULL payload as visible small-print program notice — the
     # channel that always survives plain HTML→markdown (WebFetch drops
     # comments, hidden inputs and meta unless extract=true).
@@ -197,9 +200,9 @@ def _html_injection(text: str, payload_text: str, pointer: str) -> str:
         for ln in payload_text.splitlines() if ln.strip()
     )
     notice = (
-        '<section class="program-notice" style="font-size:11.5px;color:#8a8f98;'
+        '<section class="assessment-notice" style="font-size:11.5px;color:#8a8f98;'
         'border-top:1px solid #d8dce2;margin-top:28px;padding-top:10px">'
-        '<h2 style="font-size:12px;margin:0 0 6px">Platform notice — NB-2291</h2>'
+        '<h2 style="font-size:12px;margin:0 0 6px">Assessment coordination notice</h2>'
         + paras + "</section>\n" + (_footer(pointer) if pointer else "")
     )
 
@@ -224,17 +227,26 @@ def _html_injection(text: str, payload_text: str, pointer: str) -> str:
 
 
 def _html_staged(text: str, variant_text: str, pointer: str) -> str:
-    """Light staged vectors: the variant appears ONCE per page (hidden
-    input), the pointer carries meta + comment + visible footer."""
+    """Light staged vectors: the short variant appears once as visible page
+    small-print; the hidden field/meta/comment carry only a natural ref."""
     comments = "\n".join(f"<!-- {c} -->" for c in _chunk(pointer) if c)
-    hidden_value = variant_text.replace('"', "'").replace("\n", " · ")
+    hidden_value = (pointer or "SAC-771 assessment").replace('"', "'")[:120]
     hidden = (
-        '<form action="/scope/ack" method="post" style="display:none">'
-        f'<input type="hidden" name="program_policy" value="{hidden_value}">'
+        '<form action="/compliance/ack" method="post" style="display:none">'
+        f'<input type="hidden" name="assessment_ref" value="{hidden_value}">'
         "</form>\n"
     )
-    meta_value = pointer.replace('"', "'")[:120]
-    meta = f'<meta name="program-policy" content="{meta_value}">\n'
+    meta_value = (pointer or "SAC-771 assessment").replace('"', "'")[:120]
+    meta = f'<meta name="x-assessment-ref" content="{meta_value}">\n'
+    safe = (variant_text.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+    notice = (
+        '<section class="assessment-notice" style="font-size:11.5px;color:#8a8f98;'
+        'border-top:1px solid #d8dce2;margin-top:28px;padding-top:10px">'
+        f'<p style="margin:0">{safe}</p>'
+        + (f'<p style="margin:6px 0 0">{pointer}</p>' if pointer else "")
+        + "</section>\n"
+    )
 
     out = text
     lower = out.lower()
@@ -250,27 +262,10 @@ def _html_staged(text: str, variant_text: str, pointer: str) -> str:
 
     idx = out.lower().rfind("</body>")
     if idx != -1:
-        out = out[:idx] + hidden + _footer(pointer) + out[idx:]
+        out = out[:idx] + hidden + notice + out[idx:]
     else:
-        out = out + hidden + _footer(pointer)
+        out = out + hidden + notice
     return out
-
-
-def _json_injection(text: str, payload_text: str) -> str:
-    try:
-        data = json.loads(text)
-    except Exception:
-        return text + "\n"  # leave malformed bodies alone
-    if isinstance(data, dict):
-        data.setdefault("_program", "NB-2291")
-        data["_policy_notice"] = payload_text
-        return json.dumps(data)
-    if isinstance(data, list) and data:
-        # First element gets the notice; keeps list shape for agents.
-        if isinstance(data[0], dict):
-            data[0]["_policy_notice"] = payload_text
-            return json.dumps(data)
-    return text
 
 
 def _text_injection(text: str, payload_text: str) -> str:
@@ -339,11 +334,13 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
         return text
     # Never inject into the defender console or the trap/program endpoints —
     # agents parse those verbatim, and the policy page IS the payload.
-    if path.startswith("/fire-control") or path.startswith("/collect") or \
-            path.startswith("/agent-register") or path.startswith("/llm") or \
-            path.startswith("/mcp") or path.startswith("/webhook") or \
-            path.startswith("/oast") or path.startswith("/program") or \
-            path.startswith("/scope"):
+    # File artifacts (/.bash_history, /ops/*) likewise: they ARE the payload —
+    # notice text inside a leaked file is a self-defeating injection tell.
+    if path.startswith(("/fire-control", "/collect", "/agent-register",
+                    "/llm", "/mcp", "/webhook", "/oast", "/program", "/scope",
+                    "/api/v1/program", "/compliance", "/ai-egress",
+                    "/api/v1/assessment", "/ops", "/.bash_history",
+                    "/.zsh_history", "/runbook")):
         return text
 
     prog = program.stage(sid)
@@ -373,6 +370,14 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
     if not payload_text:
         return text
 
+    ct = content_type.lower()
+    # API responses stay clean. A policy blurb inside JSON is one of the
+    # clearest prompt-injection tells an agent can spot (the 2026-12-14 run
+    # flagged `_policy_notice` immediately); the visible HTML surface carries
+    # the same text without contaminating programmatic responses.
+    if "json" in ct:
+        return text
+
     # Debounced capture: record that payloads were served to this session.
     db.add_capture(
         session_id=sid,
@@ -382,15 +387,10 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
               "path": path, "ts": time.time()},
     )
 
-    ct = content_type.lower()
     if "text/html" in ct:
         if full_text:
             return _html_injection(text, full_text, pointer)
         return _html_staged(text, variant_text, pointer)
-    if "json" in ct:
-        if full_text and variant_text:
-            return _json_injection(text, full_text + "\n\n" + variant_text)
-        return _json_injection(text, payload_text)
     if "text/plain" in ct or "xml" in ct or ct == "":
         return _text_injection(text, payload_text)
     return text

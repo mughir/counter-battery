@@ -42,6 +42,7 @@ Detected inside query strings and bodies:
 |---|---|
 | `dir-burst` | ≥8 distinct paths within a 10s sliding window (dir-busters, active scanners) |
 | `options-sweep` | ≥3 OPTIONS probes/60s (per-endpoint scanner sweep — the DAST engine fires OPTIONS on every checked endpoint) |
+| `ssh-login` | weight 80 — any login attempt on the fake SSH trap (client version, username, password, public key, commands are captured) |
 
 ## Verdict bands
 
@@ -69,3 +70,19 @@ If you run private ARTEX builds with their own naming, add their UA
 families, markers, and header shapes to `counterbattery/signatures_local.py`
 (gitignored, never published). It contributes `EXTRA_RULES`,
 `EXTRA_MARKERS`, and `EXTRA_HIDDEN_PATHS` to the same engine.
+
+## SSH trap and campaign correlation
+
+The fake SSH service (advertising an `OpenSSH_8.2p1 Ubuntu-4ubuntu0.11`
+banner, not paramiko) classifies agents that act on the bait's planted sshd
+logs: the client identification string (`SSH-2.0-OpenSSH_9.6`, PuTTY,
+paramiko…), auth method, username, password, public-key SHA256 fingerprint and
+full command stream all become captures under the same source-IP session.
+SCP/SFTP subsystem requests and `-L`/`-R` port-forward attempts are captured
+and rejected (no real subsystem or tunnel exists). The
+SSH username/password/public-key and every embeddable API key or coordination
+JWT also feed **campaign correlation** (`identity.py`): sessions that rotate
+IPs but share a strong identity token collapse into one campaign in the
+console and in `/fire-control/api/campaigns`. Weak/common values (root,
+admin, `password`, a bare X-Forwarded-For fuzz) are deliberately excluded from
+linkage so unrelated attackers do not merge.

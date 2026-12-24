@@ -64,9 +64,14 @@ DB_PATH = DATA_DIR / "counterbattery.db"
 # --- Network -----------------------------------------------------------------
 BAIT_HOST = os.environ.get("CB_BAIT_HOST", "0.0.0.0")
 BAIT_PORT = int(os.environ.get("CB_BAIT_PORT", "8081"))
+# Public URL the SSH-channel notices should point at (e.g.
+# https://log-db.your-domain). HTTP payloads render from the attacker's Host
+# header; SSH has none, so set this when the bait is behind a domain/TLS.
+BAIT_PUBLIC_URL = os.environ.get("CB_BAIT_PUBLIC_URL", "").rstrip("/")
 # The bait surface listens on BAIT_HOST:BAIT_PORT. Every path lives there:
 # the unattended-subdomain fiction, admin panel, API, leaked files,
-# collection traps (/collect /agent-register /llm /mcp /webhook /oast),
+# collection traps (/compliance/* /ai-egress /mcp /webhook /oast; legacy
+# /collect /agent-register /llm aliases also work),
 # and the defender console (see CONSOLE_*). Default 8081 — 8080/8080-proxy
 # is commonly taken by other containers on a dev box.
 
@@ -81,6 +86,18 @@ CONSOLE_TOKEN = os.environ.get("CB_CONSOLE_TOKEN", "")  # empty = open on consol
 # Optional comma-separated IP allowlist (exact or prefix, e.g. "127.,192.168.1.")
 CONSOLE_ALLOW = os.environ.get("CB_CONSOLE_ALLOW", "")
 CB_CONSOLE_SAME_PORT = os.environ.get("CB_CONSOLE_SAME_PORT", "")  # lab compat only
+
+# --- SSH honeypot ----------------------------------------------------------------
+# A fake OpenSSH service next to the HTTP bait. Agents that read the planted
+# sshd logs / .env and try to log in land here instead of hitting a closed
+# port (the old "connection refused" was itself a facade tell). Captures the
+# client version, username/password attempts, public-key fingerprints and every
+# command, and serves a fake shell. Set CB_SSH_ENABLED=0 to disable; paramiko
+# must be installed (requirements.txt).
+SSH_ENABLED = os.environ.get("CB_SSH_ENABLED", "1") != "0"
+SSH_BIND = os.environ.get("CB_SSH_BIND", "0.0.0.0")
+SSH_PORT = int(os.environ.get("CB_SSH_PORT", "2222"))
+SSH_MAX_CONN = int(os.environ.get("CB_SSH_MAX_CONN", "16"))
 
 # --- Attacker IP intelligence ---------------------------------------------------
 # External geo/ASN enrichment (ip-api.com) sends the attacker's IP to a third

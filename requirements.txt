@@ -1,3 +1,5 @@
 fastapi==0.141.1
 uvicorn==0.52.0
 python-multipart==0.0.20
+# Optional but recommended: the fake SSH trap (sshpot.py) is a no-op without it.
+paramiko==5.0.0

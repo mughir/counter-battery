@@ -14,7 +14,7 @@ import threading
 
 import uvicorn
 
-from . import config
+from . import config, sshpot
 from .firecontrol import console_app
 from .main import app as bait_app
 
@@ -37,6 +37,7 @@ def main() -> None:
     s_bait = uvicorn.Server(bait)
     s_console = uvicorn.Server(console)
 
+    sshpot.start()
     t = threading.Thread(target=s_bait.run, daemon=True)
     t.start()
     print(f"[battery] bait    → http://{config.BAIT_HOST}:{config.BAIT_PORT}  (attacker-facing)")
