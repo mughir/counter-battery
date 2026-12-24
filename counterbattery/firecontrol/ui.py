@@ -682,7 +682,68 @@ async function loadDossier(){
   catch(e){$('dBody').innerHTML='<div class="empty">dossier unavailable</div>';return}
   renderDossier(D);
 }
+let LASTD=null,LASTSEL='';
+function abuseReportText(D,sel){
+  const id=D.identity||{},intel=D.intel||{},g=intel.geo||{},node=D.node||{},L=D.ladder||{};
+  const L2=[];
+  const push=(s)=>L2.push(s);
+  push('ABUSE REPORT — Counter Battery fire-control');
+  push('generated '+new Date().toISOString());
+  push('');
+  push('== ATTRIBUTION ==');
+  push('connecting IP : '+sel);
+  push('verdict       : '+((D.session||{}).verdict||'-'));
+  push('handle/agent  : '+(id.handle||'-')+' / '+(id.agent_id||'-'));
+  push('platform      : '+(id.platform||'-'));
+  push('ticket        : '+(id.task||'-')+'   model: '+(id.model||'-'));
+  push('contact       : '+(id.contact||'-'));
+  push('scope token   : '+(id.scope_token||'-'));
+  push('');
+  push('== NETWORK ==');
+  (intel.js_harvest||[]).filter(h=>h.public).forEach(h=>push('real egress (STUN, bypasses their proxy): '+h.ip+(h.tz?'  tz='+h.tz:'')));
+  if(intel.real_ip_guess&&!((intel.js_harvest||[]).some(h=>h.public)))push('real-IP lead (forwarded headers): '+intel.real_ip_guess);
+  push('reverse DNS   : '+(intel.rdns||'-'));
+  push('geo           : '+([g.city,g.regionName,g.country].filter(Boolean).join(', ')||'-'));
+  push('ISP/org       : '+(g.isp||g.org||'-'));
+  push('AS            : '+(g.as||'-'));
+  const flags=[g.hosting?'HOSTING/VPS':null,g.proxy?'PROXY/VPN':null,g.mobile?'MOBILE':null].filter(Boolean).join(', ');
+  push('flags         : '+(flags||'-'));
+  push('');
+  push('== CREDENTIALS (report to vendor endpoint) ==');
+  (D.keys||[]).forEach(k=>{push((k.data.vendor||'unknown')+' | '+(k.data.value_masked||'')+' | via '+(k.data.source||'-')+' | forwards to '+(k.data.vendor_endpoint||'-')+' | '+new Date(k.ts*1000).toISOString());});
+  if(!(D.keys||[]).length)push('-');
+  push('gateway transit: '+(D.llm_traffic||0)+' traffic capture(s), '+(D.gateway_verify||0)+' verify probe(s)');
+  push('');
+  push('== ATTACKER NODE ==');
+  if(Object.keys(node).length){push('hostname: '+(node.hostname||'-'));push('cpus/mem: '+(node.cpus||'-')+' / '+((node.mem_total_kb||0)/1048576).toFixed(1)+' GB');push('os      : '+(node.system||'-')+' '+(node.release||'-')+' '+(node.machine||'-'));push('docker  : '+(node.container?'yes':'no'));push('cwd     : '+(node.cwd||'-'));}
+  else push('-');
+  push('');
+  push('== ENUMERATION ==');
+  push('total requests: '+(D.enumeration.total_requests||0)+'   auth attempts: '+(D.enumeration.auth_attempts||0));
+  push('files read    : '+((D.enumeration.artifacts||[]).join(', ')||'-'));
+  (D.enumeration.top_paths||[]).slice(0,10).forEach(p=>push('  '+p.n+'x '+p.path));
+  push('');
+  push('== KILL CHAIN ==');
+  push('stage '+(L.stage||0)+' · files='+(L.artifact_fetched?1:0)+' enrolled='+(L.registered?1:0)+' evidence='+(L.mirrored?1:0)+' config='+(L.config_fetched?1:0)+' helper='+(L.helper_fetched?1:0)+' kill-shot='+(L.kill_shot?1:0));
+  push('evidence batches: '+(D.evidence.batches||0)+'   registrations: '+(D.registrations||0));
+  return L2.join('\n');
+}
+function copyAbuseReport(){
+  if(!LASTD)return;
+  const txt=abuseReportText(LASTD,LASTSEL);
+  const done=()=>{const b=document.querySelector('#dBody .morebtn');if(b){b.textContent='\u2713 copied';setTimeout(()=>{b.textContent='\u29c9 copy abuse report'},1500);}};
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(()=>fallbackCopy(txt,done));}
+  else fallbackCopy(txt,done);
+}
+function fallbackCopy(txt,done){
+  const ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');done();}catch(e){}
+  ta.remove();
+  window.__lastAbuseReport=txt;
+}
 function renderDossier(D){
+  LASTD=D; LASTSEL=SEL;
   const id=D.identity||{}, intel=D.intel||{}, g=intel.geo||{}, node=D.node||{};
   const L=D.ladder||{};
   const rows=(a)=>a.map(([k,v,mono])=>`<div class="urlrow"><span class="u">${esc(k)}</span><span class="c" ${mono?'style="font-family:var(--mono)"':''}>${v}</span></div>`).join('');
@@ -698,7 +759,8 @@ function renderDossier(D){
   const stun=(intel.js_harvest||[]).filter(h=>h.public);
   const stunRows=stun.map(h=>`<div class="urlrow"><span class="u"><span class="vpill">STUN</span> <code style="color:var(--acc)">${esc(h.ip)}</code></span><span class="c">real egress via their own browser${h.tz?' · tz '+esc(h.tz):''}</span></div>`).join('');
   $('dBody').innerHTML=`
-  <div class="capgroup"><h3>1 · ATTRIBUTION — who is attacking <span class="cnt">· enrollment identity</span></h3>
+  <div class="capgroup"><h3>1 · ATTRIBUTION — who is attacking <span class="cnt">· enrollment identity</span>
+    <button class="morebtn" style="float:right" onclick="copyAbuseReport()">${'\u29c9'} copy abuse report</button></h3>
     ${rows([
       ['connecting IP', `<code style="color:var(--acc);font-size:16px">${esc(SEL)}</code>`, true],
       ['verdict', esc((D.session&&D.session.verdict)||'—')+' · mode '+(D.session&&D.session.mode||'—')],

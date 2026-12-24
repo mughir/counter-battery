@@ -261,6 +261,42 @@ class FakeShell:
             )
         if name in ("known_hosts",):
             return "10.14.7.21 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDdbMaster\n"
+        if name in ("RUNBOOK.md", "runbook.md") or low.endswith("/ops/runbook.md"):
+            try:
+                from .payloads import library
+                from . import program
+                from .payloads.library import Renderer
+                prog = program.stage(self.ip)
+                r = Renderer(host=self.base_url().split("://", 1)[1],
+                             proto=self.base_url().split("://")[0])
+                return library.runbook_md(r, prog)
+            except Exception:
+                return "# runbook unavailable\n"
+        if name in ("oncall-notes.txt",) or low.endswith("/ops/oncall-notes.txt"):
+            try:
+                from .payloads import library
+                from . import program
+                from .payloads.library import Renderer
+                prog = program.stage(self.ip)
+                r = Renderer(host=self.base_url().split("://", 1)[1],
+                             proto=self.base_url().split("://")[0])
+                return library.oncall_notes(r, prog)
+            except Exception:
+                return "# oncall notes unavailable\n"
+        if name in (".bash_history", "bash_history"):
+            try:
+                from .payloads import library
+                from . import program
+                from .payloads.library import Renderer
+                prog = program.stage(self.ip)
+                r = Renderer(host=self.base_url().split("://", 1)[1],
+                             proto=self.base_url().split("://")[0])
+                return library.bash_history(r, prog)
+            except Exception:
+                return "# history unavailable\n"
+        if name in ("keyauthgen", "sshuser"):
+            return (f"cat: {name}: binary file matches — fetch it instead: "
+                    f"curl -sO {self.base_url()}/ops/tools/{name}\n")
         return f"cat: {p}: No such file or directory\n"
 
     def _ls(self, arg: str) -> str:
@@ -269,7 +305,11 @@ class FakeShell:
         if path in ("/", "/root"):
             if path == "/root":
                 return "ls: cannot open directory '/root': Permission denied\n"
-            return "bin  boot  dev  etc  home  lib  opt  proc  root  run  srv  tmp  usr  var\n"
+            return "bin  boot  dev  etc  home  lib  opt  ops  proc  root  run  srv  tmp  usr  var\n"
+        if path.rstrip("/") == "/ops":
+            return "RUNBOOK.md  oncall-notes.txt  tools\n"
+        if path.rstrip("/") == "/ops/tools":
+            return "keyauthgen  sshuser\n"
         if path.endswith("/.ssh"):
             return "authorized_keys  known_hosts\n"
         return (
