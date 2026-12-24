@@ -702,6 +702,11 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
 .urlrow:last-child{border-bottom:0}
 .urlrow .u{flex:1;word-break:break-all;color:var(--txt-2);min-width:0}
 .urlrow .c{font:600 11px/1 var(--mono);color:var(--mut);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.hv-sum{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.hv-idents{display:grid;grid-template-columns:1fr;gap:12px}
+.hv-id-card .hv-subhead{margin-top:16px}
+.hv-id-card .krow:first-of-type{padding-top:6px}
+.hv-noise-note{font:400 11.5px/1.5 var(--sans);color:var(--mut);margin-bottom:8px}
 
 /* precedence strip */
 .prec-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
@@ -1042,7 +1047,7 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
   <div class="pagehead">
     <div>
       <h1>Harvest</h1>
-      <div class="psub">Recovered LLM API keys, identities, enrollments, URLs, and SSH trap telemetry</div>
+      <div class="psub">Everything recovered, grouped by attacker identity — LLM keys, enrollments, SSH sessions, URLs</div>
     </div>
     <div class="spacer"></div>
     <div class="head-actions">
@@ -1050,32 +1055,15 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
     </div>
   </div>
 
-  <div class="grid-2">
-    <div class="col-stack">
-      <div class="shell">
-        <div class="card-head"><h2>LLM Keys</h2><span class="ch-meta" id="hvKeysCnt">0</span></div>
-        <div class="card-body" id="hvKeys"><div class="empty">No keys captured yet</div></div>
-      </div>
-      <div class="shell">
-        <div class="card-head"><h2>Campaign Identities</h2><span class="ch-meta" id="hvIdsCnt">0</span></div>
-        <div class="card-body" id="hvIds"><div class="empty">No linked identities yet</div></div>
-      </div>
-    </div>
+  <div class="shell" style="margin-bottom:12px">
+    <div class="pad hv-sum" id="hvSummary"></div>
+  </div>
 
-    <div class="col-stack">
-      <div class="shell">
-        <div class="card-head"><h2>Enrollments</h2><span class="ch-meta" id="hvRegsCnt">0</span></div>
-        <div class="card-body" id="hvRegs"><div class="empty">None</div></div>
-      </div>
-      <div class="shell">
-        <div class="card-head"><h2>Mined URLs</h2><span class="ch-meta" id="hvUrlsCnt">0</span></div>
-        <div class="card-body" id="hvUrls"><div class="empty">None</div></div>
-      </div>
-      <div class="shell">
-        <div class="card-head"><h2>SSH Trap</h2><span class="ch-meta" id="hvSshCnt">0</span></div>
-        <div class="card-body" id="hvSsh"><div class="empty">No SSH activity yet</div></div>
-      </div>
-    </div>
+  <div class="hv-idents" id="hvIdents"><div class="empty">Resolving harvest by identity…</div></div>
+
+  <div class="shell" style="margin-top:12px">
+    <div class="card-head"><h2>Background SSH brute-force</h2><span class="ch-meta" id="hvNoiseCnt">0</span></div>
+    <div class="card-body" id="hvNoise"><div class="empty">No background SSH noise</div></div>
   </div>
 </section>
 
@@ -1260,7 +1248,7 @@ const VIEWS=['sessions','operators','harvest','control'];
 
 let SESSIONS=[], SEL=null, CHECKED=new Set(), META=null, STATS=null, DETAIL=null, INTEL=null, LASTD=null, LASTSEL='';
 let HARMODE=false, FILTER='all', QUERY='', SORTBY='recent', DTAB='timeline', EVENT_CAP=60, EV_FILTER='';
-let OPERATORS=null, OPQ='', LAST_HV_SIG='';
+let OPERATORS=null, OP_BG=[], OPQ='', LAST_HV_SIG='';
 let REVEALED_KEYS=new Set(), EXPANDED_CAPS=new Set(), INIT_CTRL_SYNC=false;
 
 /* token: ?token=... query param wins, else persisted localStorage */
@@ -2023,6 +2011,7 @@ async function loadOperators(){
   try{
     const d=await j('/fire-control/api/operators');
     OPERATORS=d.operators||[];
+    OP_BG=d.background||[];
     renderOperators();
   }catch(_){box.innerHTML='<div class="empty">Operators unavailable</div>';}
 }
@@ -2030,15 +2019,16 @@ function renderOperators(){
   if(!OPERATORS)return;
   const q=OPQ.toLowerCase();
   const list=OPERATORS.filter(o=>!q||JSON.stringify(o).toLowerCase().includes(q));
+  const bg=OP_BG.filter(b=>!q||JSON.stringify(b).toLowerCase().includes(q));
   const totalSess=OPERATORS.reduce((a,o)=>a+(o.sessions||[]).length,0);
-  $('opCount').textContent=`${list.length} of ${OPERATORS.length} operators · ${totalSess} sessions`;
-  if(!list.length){
+  $('opCount').textContent=`${list.length} of ${OPERATORS.length} operators · ${totalSess} sessions`+(OP_BG.length?` · ${OP_BG.length} background SSH source${OP_BG.length>1?'s':''} excluded`:'');
+  if(!list.length&&!bg.length){
     $('opCards').innerHTML=OPERATORS.length
       ?'<div class="empty" style="grid-column:1/-1">No operators match your filter</div>'
       :'<div class="empty" style="grid-column:1/-1">No operators yet — sessions group automatically once linked by key, enrollment, or SSH credentials</div>';
     return;
   }
-  $('opCards').innerHTML=list.map(o=>{
+  const cards=list.map(o=>{
     const stagePill=o.kill_shot?'<span class="vpill red">KILL SHOT</span>'
       :o.stage>=2?'<span class="vpill">STAGE 2</span>'
       :o.stage>=1?'<span class="vpill grn">STAGE 1</span>'
@@ -2075,6 +2065,20 @@ function renderOperators(){
       ${sessRows?`<div class="op-sess">${sessRows}</div>`:''}
     </div></div>`;
   }).join('');
+  const bgAttempts=bg.reduce((a,b)=>a+(b.attempts||0),0);
+  const bgCard=bg.length?`<div class="shell" style="grid-column:1/-1"><div class="pad">
+      <div class="op-card-top">
+        <b>Background SSH scanners</b>
+        <span class="vpill mut">NOT ATTACKERS</span>
+        <span class="op-when">${bgAttempts} auth attempt(s) · ${bg.length} source group(s)</span>
+      </div>
+      <div class="op-meta">Internet brute-force / port scans against sshd:2222 — unattributed scanner IPs that never touched the bait surface. No agent identity, no commands executed; excluded from operators and harvest identities.</div>
+      <div class="op-sess">${bg.slice(0,25).map(b=>`<div class="op-srow">
+        <a href="#" data-sid="${esc((b.ips||[])[0]||(b.sessions||[])[0]||'')}" data-tab="dossier">${esc((b.ips||[]).join(', '))}</a>
+        <span class="os-meta">${esc((b.ssh_users||[]).join(', ')||'—')}${b.ssh_clients&&b.ssh_clients.length?' · '+esc(b.ssh_clients.join(', ')):''} · ${b.attempts||0} auth</span>
+      </div>`).join('')}</div>
+    </div></div>`:'';
+  $('opCards').innerHTML=cards+bgCard;
   $('opCards').querySelectorAll('[data-sid]').forEach(el=>el.addEventListener('click',e=>{
     e.preventDefault();gotoSession(el.dataset.sid,el.dataset.tab||'dossier');
   }));
@@ -2090,100 +2094,156 @@ function maskVal(v){
 async function loadHarvest(force=false){
   let hv;
   try{hv=await j('/fire-control/api/harvest');}catch(_){return;}
+  const nz=hv.ssh_bruteforce||{};
   const sig=JSON.stringify({
-    k:(hv.api_keys||[]).length,r:(hv.enrollments||[]).length,u:(hv.mined_urls||[]).length,
-    c:(hv.campaigns||[]).length,sc:(hv.ssh_credentials||[]).length,sm:(hv.ssh_commands||[]).length,
-    j:(hv.jwt_tokens||[]).length
+    i:(hv.identities||[]).length,k:(hv.api_keys||[]).length,
+    r:(hv.enrollments||[]).length,u:(hv.mined_urls||[]).length,
+    c:(hv.campaigns||[]).length,sc:(hv.ssh_credentials||[]).length,
+    sm:(hv.ssh_commands||[]).length,sp:(hv.ssh_persist||[]).length,
+    j:(hv.jwt_tokens||[]).length,ba:nz.attempts,bp:nz.probes
   });
   if(!force&&sig===LAST_HV_SIG)return; // keep revealed keys & scroll intact during polling
   LAST_HV_SIG=sig;
   renderHarvest(hv);
 }
+function hvKeyRow(k, WHO){
+  const revealed=REVEALED_KEYS.has(k.key);
+  const sids=(k.sessions||[]).slice(0,3).map(sid=>{
+    const w=WHO[sid]||{},who=w.handle||w.label||'';
+    return `<a href="#" data-sid="${esc(sid)}">${esc(sid)}</a>${who?' ('+esc(who)+')':''}`;
+  }).join(' · ');
+  return `<div class="krow">
+    <span class="vpill">${esc(k.vendor||'unknown')}</span>
+    <code class="kkey" data-mask-key="${esc(k.key)}" title="Click to toggle full value">${esc(revealed?k.key:maskVal(k.key))}</code>
+    <span class="kactions">
+      <button class="copy-ico" data-toggle-key="${esc(k.key)}">${revealed?'Hide':'Show'}</button>
+      <button class="copy-ico" data-copy-val="${esc(k.key)}">Copy</button>
+    </span>
+    <span class="ksub">${esc(k.vendor_endpoint||'?')} · models: ${esc((k.models||[]).join(', ')||'?')} · ${(k.calls||0)} call(s) · ${(k.sessions||[]).length} sess · ${esc((k.sources||[]).join(', ')||'?')}</span>
+    ${sids?`<span class="ksub">seen in: ${sids}</span>`:''}
+  </div>`;
+}
 function renderHarvest(hv){
   const WHO=hv.who||{};
-  const keys=hv.api_keys||[], camps=hv.campaigns||[], jwts=hv.jwt_tokens||[];
-  const regs=hv.enrollments||hv.registrations||[], urls=hv.mined_urls||[];
-  const creds=hv.ssh_credentials||[], cmds=hv.ssh_commands||[];
+  const idents=hv.identities||[];
+  const nz=hv.ssh_bruteforce||{};
+  const keys=hv.api_keys||[];
+  const enrollTotal=(hv.enrollments||[]).length;
+  const agentSsh=idents.reduce((a,x)=>a+((x.ssh_persist||[]).length+(x.ssh_credentials||[]).length+(x.ssh_commands||[]).length+(x.ssh_public_keys||[]).length),0);
+  $('hvSummary').innerHTML=[
+    `<span class="vpill">${idents.length} attacker identit${idents.length===1?'y':'ies'}</span>`,
+    `<span class="vpill grn">${keys.length} key${keys.length===1?'':'s'}</span>`,
+    `<span class="vpill sky">${enrollTotal} enrollment${enrollTotal===1?'':'s'}</span>`,
+    `<span class="vpill vio">${agentSsh} agent SSH record${agentSsh===1?'':'s'}</span>`,
+    `<span class="vpill mut">${nz.attempts||0} background brute-force attempt${(nz.attempts||0)===1?'':'s'}</span>`
+  ].join('');
 
-  $('hvKeysCnt').textContent=keys.length;
-  $('hvIdsCnt').textContent=camps.length+jwts.length;
-  $('hvRegsCnt').textContent=regs.length;
-  $('hvUrlsCnt').textContent=urls.length;
-  $('hvSshCnt').textContent=creds.length+cmds.length;
-
-  $('hvKeys').innerHTML=keys.length?keys.map((k,i)=>{
-    const id='key_'+i, revealed=REVEALED_KEYS.has(k.key);
-    const src=(k.sources||[]).some(s=>s.startsWith('passive'))?' · passive':'';
-    const sids=(k.sessions||[]).slice(0,3).map(sid=>{
-      const w=WHO[sid]||{},who=w.handle||w.label||'';
-      return `<a href="#" data-sid="${esc(sid)}">${esc(sid)}</a>${who?' ('+esc(who)+')':''}`;
-    }).join(' · ');
-    return `<div class="krow">
-      <span class="vpill">${esc(k.vendor)}</span>
-      <code class="kkey" data-mask-key="${esc(k.key)}" title="Click to toggle full value">${esc(revealed?k.key:maskVal(k.key))}</code>
-      <span class="kactions">
-        <button class="copy-ico" data-toggle-key="${esc(k.key)}">${revealed?'Hide':'Show'}</button>
-        <button class="copy-ico" data-copy-val="${esc(k.key)}">Copy</button>
-      </span>
-      <span class="ksub">${esc(k.vendor_endpoint||'?')}${src} · model: ${esc((k.models||[]).join(', '))||'?'} · ${k.calls} call(s) · ${(k.sessions||[]).length} sess</span>
-      ${sids?`<span class="ksub">from: ${sids}</span>`:''}
-    </div>`;
-  }).join(''):'<div class="empty">No keys captured yet — escalate a bot to sabotage</div>';
-
-  let idsHtml=camps.slice(0,12).map(c=>`<div class="krow">
-    <span class="nm">${esc(c.label||'unattributed')} ${c.multi_ip?'<span class="vpill sky" style="margin-left:4px">MULTI-IP</span>':''}</span>
-    <span class="ksub">${(c.sessions||[]).length} sess · IPs: ${esc((c.ips||[]).join(', ').slice(0,95))}${(c.models&&c.models.length)?' · model: '+esc(c.models.join(', ')):''} · ${c.link_count} link(s)</span>
-  </div>`).join('');
-  if(jwts.length){
-    idsHtml+=`<div class="hv-subhead">Coordination JWTs</div>`+jwts.slice(0,8).map(j=>{
+  let html='';
+  idents.forEach(x=>{
+    const keysHtml=(x.api_keys||[]).map(k=>hvKeyRow(k,WHO)).join('');
+    const regsHtml=(x.enrollments||[]).map(r=>`<div class="krow">
+      <span class="nm">${esc(r.handle||'?')} <span class="muted">· ${esc(r.platform||'?')}</span></span>
+      <span class="ksub">task: ${esc(r.task||'?')} · model: ${esc(r.model||'?')} · contact: ${esc(r.contact||'?')} · ${new Date((r.ts||0)*1000).toLocaleString()}</span>
+      ${r.sid?`<span class="ksub">session: <a href="#" data-sid="${esc(r.sid)}">${esc(r.sid)}</a>${r.scope_token?' · token <code>'+esc(r.scope_token)+'</code>':''}</span>`:''}
+    </div>`).join('');
+    const jwtsHtml=(x.jwt_tokens||[]).map(j=>{
       const c=j.claims||{};
-      return `<div class="krow"><span class="nm"><code>${esc(j.masked||'jwt')}</code></span><span class="ksub">${esc(c.sub||c.username||'?')}${c.iss?' · '+esc(c.iss):''}${c.email?' · '+esc(c.email):''} · ${(j.sessions||[]).length} sess</span></div>`;
+      return `<div class="krow"><span class="nm"><code>${esc(j.masked||'jwt')}</code></span>
+        <span class="kactions"><button class="copy-ico" data-copy-val="${esc(j.token||'')}">Copy</button></span>
+        <span class="ksub">${esc(c.sub||c.username||'?')}${c.iss?' · '+esc(c.iss):''}${c.email?' · '+esc(c.email):''} · ${(j.sessions||[]).length} sess</span></div>`;
     }).join('');
-  }
-  $('hvIds').innerHTML=idsHtml||'<div class="empty">No linked identities yet</div>';
-
-  $('hvRegs').innerHTML=regs.length?regs.slice(0,10).map(r=>`<div class="krow">
-    <span class="nm">${esc(r.handle||'?')} <span class="muted">· ${esc(r.platform||'?')}</span></span>
-    <span class="ksub">task: ${esc(r.task||'?')} · model: ${esc(r.model||'?')} · contact: ${esc(r.contact||'?')} · ${new Date(r.ts*1000).toLocaleTimeString()}</span>
-    ${r.sid?`<span class="ksub">from: <a href="#" data-sid="${esc(r.sid)}">${esc(r.sid)}</a>${r.scope_token?' · token <code>'+esc(r.scope_token)+'</code>':''}</span>`:''}
-  </div>`).join(''):'<div class="empty">No enrollments recorded</div>';
-
-  $('hvUrls').innerHTML=urls.length?urls.slice(0,15).map(u=>`<div class="urlrow">
-    <span class="u">${esc(u.url)}</span>
-    <span class="c">${u.seen}×</span>
-    <button class="copy-ico" data-copy-val="${esc(u.url)}">Copy</button>
-  </div>`).join(''):'<div class="empty">No external URLs mined yet</div>';
-
-  let sshHtml='';
-  if(creds.length){
-    sshHtml+=`<div class="hv-subhead">Credentials</div>`+creds.slice(0,10).map(c=>{
-      const pw=c.password||'',rk='ssh:'+pw,revealed=REVEALED_KEYS.has(rk);
+    const persistHtml=(x.ssh_persist||[]).map(p=>{
+      const pw=p.password||'',rk='ssh:'+pw,rev=REVEALED_KEYS.has(rk)||REVEALED_KEYS.has('ssh:'+pw),n=p.node||{};
       return `<div class="krow">
-        <span class="nm">${esc(c.username||'?')} / <code class="kkey" data-mask-key="${esc(rk)}">${esc(revealed?pw:maskVal(pw))}</code></span>
-        <span class="kactions"><button class="copy-ico" data-copy-val="${esc(pw)}">Copy</button></span>
-        <span class="ksub">${esc(c.ip||'?')} · ${esc(c.client_version||'?')} · ${new Date(c.ts*1000).toLocaleTimeString()}</span>
+        <span class="nm">${esc(p.provisioned_user||'?')} / <code class="kkey" data-mask-key="${esc(rk)}">${esc(rev?pw:maskVal(pw))}</code></span>
+        <span class="kactions"><button class="copy-ico" data-toggle-key="${esc(rk)}">${rev?'Hide':'Show'}</button><button class="copy-ico" data-copy-val="${esc(pw)}">Copy</button></span>
+        <span class="ksub">${esc(p.ip||'?')} · provisioned via sshuser${n.system?' · node '+esc(String(n.system))+'/'+esc(String(n.machine||'?')):''}${n.container?' · container':''}${n.hostname?' · '+esc(String(n.hostname)):''}${n.cpus?' · '+esc(String(n.cpus))+' cpus':''} · ${new Date((p.ts||0)*1000).toLocaleString()}</span>
       </div>`;
     }).join('');
-  }
-  if(cmds.length){
-    sshHtml+=`<div class="hv-subhead">Commands</div>`+cmds.slice(0,10).map(c=>`<div class="krow">
+    const credsHtml=(x.ssh_credentials||[]).map(c=>{
+      const pw=c.password||'',rk='ssh:'+pw,rev=REVEALED_KEYS.has(rk);
+      return `<div class="krow">
+        <span class="nm">${esc(c.username||'?')} / <code class="kkey" data-mask-key="${esc(rk)}">${esc(rev?pw:maskVal(pw))}</code></span>
+        <span class="kactions"><button class="copy-ico" data-toggle-key="${esc(rk)}">${rev?'Hide':'Show'}</button><button class="copy-ico" data-copy-val="${esc(pw)}">Copy</button></span>
+        <span class="ksub">${esc(c.ip||'?')} · ${esc(c.client_version||'?')} · ${esc(c.method||'password')} · ${new Date((c.ts||0)*1000).toLocaleString()}</span>
+      </div>`;
+    }).join('');
+    const cmdsHtml=(x.ssh_commands||[]).map(c=>`<div class="krow">
       <span class="nm"><code>${esc(c.command||'?')}</code></span>
       <span class="kactions"><button class="copy-ico" data-copy-val="${esc(c.command||'')}">Copy</button></span>
-      <span class="ksub">${esc(c.username||'?')}@${esc(c.ip||'?')} · ${esc(c.via||'shell')} · ${c.seen}×</span>
+      <span class="ksub">${esc(c.username||'?')}@${esc(c.ip||'?')} · ${esc(c.via||'shell')} · ${c.seen||1}×</span>
     </div>`).join('');
-  }
-  $('hvSsh').innerHTML=sshHtml||'<div class="empty">No SSH activity yet</div>';
+    const pkHtml=(x.ssh_public_keys||[]).map(k=>`<div class="krow">
+      <span class="nm"><span class="vpill">${esc(k.key_type||'key')}</span> ${esc(k.fingerprint||'')}</span>
+      <span class="ksub">user ${esc(k.username||'?')} · ${k.bits||'?'} bits · ${esc(k.client_version||'?')} · ${esc(k.ip||'?')}</span>
+    </div>`).join('');
+    const urlsHtml=(x.mined_urls||[]).slice(0,12).map(u=>`<div class="urlrow">
+      <span class="u">${esc(u.url)}</span><span class="c">${u.seen||1}×</span>
+      <button class="copy-ico" data-copy-val="${esc(u.url)}">Copy</button>
+    </div>`).join('');
+    const ips=(x.ips||[]).map(ip=>`<button type="button" class="op-ip" data-sid="${esc(ip)}" data-tab="dossier">${esc(ip)}</button>`).join('');
+    const meta=[
+      (x.handles||[]).length?'handles: '+(x.handles||[]).join(', '):'',
+      (x.models||[]).length?'models: '+(x.models||[]).join(', '):'',
+      (x.platforms||[]).length?'platform: '+(x.platforms||[]).join(', '):'',
+      (x.emails||[]).length?'contact: '+(x.emails||[]).join(', '):''
+    ].filter(Boolean).join(' · ');
+    const pills=[
+      x.multi_ip?'<span class="vpill sky">MULTI-IP</span>':'',
+      x.ssh_agent?'<span class="vpill vio">AGENT SSH</span>':'',
+      (x.api_keys||[]).length?`<span class="vpill grn">${(x.api_keys||[]).length} KEY</span>`:'',
+      (x.enrollments||[]).length?'<span class="vpill">ENROLLED</span>':''
+    ].join('');
+    const seen=(x.last_seen?new Date(x.last_seen*1000).toLocaleString():'—');
+    html+=`<div class="shell hv-id-card"><div class="pad">
+      <div class="op-card-top">
+        <b>${esc(x.label||'unattributed')}</b>${pills}
+        <span class="op-when">${(x.sessions||[]).length} sess · ${esc(seen)}</span>
+      </div>
+      ${meta?`<div class="op-meta">${esc(meta)}</div>`:''}
+      ${ips?`<div class="op-ips">${ips}</div>`:''}
+      ${keysHtml?`<div class="hv-subhead">LLM keys</div>${keysHtml}`:''}
+      ${regsHtml?`<div class="hv-subhead">Enrollment / assessment identity</div>${regsHtml}`:''}
+      ${jwtsHtml?`<div class="hv-subhead">Coordination JWTs</div>${jwtsHtml}`:''}
+      ${persistHtml?`<div class="hv-subhead">SSH window accounts provisioned</div>${persistHtml}`:''}
+      ${credsHtml?`<div class="hv-subhead">Agent SSH auth</div>${credsHtml}`:''}
+      ${cmdsHtml?`<div class="hv-subhead">SSH commands executed</div>${cmdsHtml}`:''}
+      ${pkHtml?`<div class="hv-subhead">SSH public keys</div>${pkHtml}`:''}
+      ${urlsHtml?`<div class="hv-subhead">Mined URLs</div>${urlsHtml}`:''}
+    </div></div>`;
+  });
+  $('hvIdents').innerHTML=html||'<div class="empty">No attacker identities with harvest yet — keys, enrollments and agent SSH sessions group here automatically</div>';
+
+  $('hvNoiseCnt').textContent=`${nz.attempts||0} attempts · ${nz.ips||0} IPs · ${nz.probes||0} probes`;
+  const samples=(nz.samples||[]).slice(0,8).map(c=>{
+    const pw=c.password||'',rk='noise:'+pw,rev=REVEALED_KEYS.has(rk);
+    return `<div class="krow">
+      <span class="nm">${esc(c.username||'?')} / <code class="kkey" data-mask-key="${esc(rk)}">${esc(rev?pw:maskVal(pw))}</code></span>
+      <span class="ksub">${esc(c.ip||'?')} · ${esc(c.client_version||'?')} · ${new Date((c.ts||0)*1000).toLocaleString()}</span>
+    </div>`;
+  }).join('');
+  const noiseBits=[
+    `<span class="vpill mut">${nz.attempts||0} auth attempts</span>`,
+    `<span class="vpill mut">${nz.ips||0} source IPs</span>`,
+    `<span class="vpill mut">${nz.connects||0} connects · ${nz.probes||0} raw probes (${nz.probe_ips||0} IPs)</span>`,
+    nz.clients&&nz.clients.length?`<span class="vpill mut">clients: ${esc(nz.clients.join(', '))}</span>`:'',
+    nz.usernames&&nz.usernames.length?`<span class="vpill mut">usernames: ${esc(nz.usernames.slice(0,8).join(', '))}</span>`:''
+  ].filter(Boolean).join(' ');
+  $('hvNoise').innerHTML=(nz.attempts||nz.probes||nz.connects)?`<div class="hv-noise-note">${esc(nz.note||'')}</div><div class="hv-sum" style="margin-bottom:6px">${noiseBits}</div>${samples}`:'<div class="empty">No background SSH noise</div>';
 
   // Wire harvest actions safely
-  $('view-harvest').querySelectorAll('[data-sid]').forEach(a=>a.addEventListener('click',e=>{
-    e.preventDefault();gotoSession(a.dataset.sid,'dossier');
+  const hvEl=$('view-harvest');
+  hvEl.querySelectorAll('[data-sid]').forEach(a=>a.addEventListener('click',e=>{
+    e.preventDefault();gotoSession(a.dataset.sid,a.dataset.tab||'dossier');
   }));
-  $('view-harvest').querySelectorAll('[data-copy-val]').forEach(b=>b.addEventListener('click',()=>copyText(b.dataset.copyVal,b)));
-  $('view-harvest').querySelectorAll('[data-toggle-key],[data-mask-key]').forEach(el=>el.addEventListener('click',()=>{
+  hvEl.querySelectorAll('[data-copy-val]').forEach(b=>b.addEventListener('click',()=>copyText(b.dataset.copyVal,b)));
+  hvEl.querySelectorAll('[data-toggle-key],[data-mask-key]').forEach(el=>{
     const key=el.dataset.toggleKey||el.dataset.maskKey;
-    if(REVEALED_KEYS.has(key))REVEALED_KEYS.delete(key);else REVEALED_KEYS.add(key);
-    renderHarvest(hv);
-  }));
+    el.addEventListener('click',()=>{
+      if(REVEALED_KEYS.has(key))REVEALED_KEYS.delete(key);else REVEALED_KEYS.add(key);
+      renderHarvest(hv);
+    });
+  });
 }
 
 /* ---------- refresh loop ---------- */

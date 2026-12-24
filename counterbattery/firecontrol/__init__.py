@@ -190,17 +190,52 @@ def operators(request: Request, token: str | None = None):
     counters: dict[str, dict[str, int]] = {}
     for r in db.query(
         "SELECT session_id, kind, COUNT(*) AS n FROM captures WHERE kind IN "
-        "('secret','exfil','artifact_fetch','creds','llm_traffic') "
+        "('secret','exfil','artifact_fetch','creds','llm_traffic','ssh_auth') "
         "GROUP BY session_id, kind"
     ):
         counters.setdefault(r["session_id"], {})[r["kind"]] = r["n"]
+    sess_kinds: dict[str, set[str]] = {}
+    for r in db.query(
+        "SELECT session_id, kind FROM captures WHERE session_id IS NOT NULL "
+        "GROUP BY session_id, kind"
+    ):
+        sess_kinds.setdefault(r["session_id"], set()).add(r["kind"])
+    # Internet scanners/brute-forcers hit sshd:2222 but never touch the bait
+    # HTTP surface: classify campaigns whose every session has only SSH probe/
+    # auth captures (and no commands/persist) as background noise, not
+    # operators.
+    ssh_noise_kinds = {"ssh_probe", "ssh_connect", "ssh_auth", "ssh_pubkey"}
+
+    def is_background(c: dict) -> bool:
+        sids = c.get("sessions") or []
+        if not sids:
+            return False
+        for sid in sids:
+            ks = sess_kinds.get(sid, set())
+            if not ks or (ks - ssh_noise_kinds):
+                return False
+        return True
+
     sessions_rows = {
         r["id"]: r for r in db.query(
             "SELECT id, mode, request_count, last_seen FROM sessions")
     }
     out = []
+    background: list[dict] = []
     for c in camps:
         sids = c.get("sessions", [])
+        if is_background(c):
+            background.append({
+                "label": c.get("label") or "unattributed",
+                "ips": c.get("ips", []),
+                "ssh_users": c.get("ssh_users", []),
+                "ssh_clients": c.get("ssh_clients", []),
+                "sessions": sids,
+                "attempts": sum(counters.get(s, {}).get("ssh_auth", 0)
+                                for s in sids),
+                "last_seen": c.get("last_seen"),
+            })
+            continue
         sess_details = []
         agg = {"keys": 0, "evidence": 0, "artifacts": 0, "auth": 0,
                "llm_traffic": 0, "reqs": 0, "stage": 0, "kill_shot": False}
@@ -242,7 +277,8 @@ def operators(request: Request, token: str | None = None):
             **agg,
         })
     out.sort(key=lambda x: -(x.get("last_seen") or 0))
-    return JSONResponse({"operators": out})
+    background.sort(key=lambda x: -(x.get("last_seen") or 0))
+    return JSONResponse({"operators": out, "background": background})
 
 
 @router.get("/fire-control/api/dossier/{sid}")
@@ -415,7 +451,7 @@ def harvest(request: Request, token: str | None = None):
         "SELECT ts, session_id, ip, kind, data_json FROM captures "
         "WHERE kind IN ('llm_traffic','registration','exfil','secret','jwt',"
         "'llm_model','ssh_auth','ssh_pubkey','ssh_command','ssh_connect',"
-        "'webhook_push') ORDER BY id DESC LIMIT 1200"
+        "'ssh_persist','artifact_fetch','webhook_push') ORDER BY id DESC LIMIT 1200"
     )
     keys: dict[str, dict] = {}
     registrations: list[dict] = []
@@ -423,6 +459,8 @@ def harvest(request: Request, token: str | None = None):
     ssh_keys: list[dict] = []
     ssh_cmds: dict[tuple[str, str], dict] = {}
     ssh_clients: dict[str, dict] = {}
+    ssh_persists: list[dict] = []
+    agent_sessions: set[str] = set()
     jwt_tokens: dict[str, dict] = {}
     models: dict[str, dict] = {}
     webhook_pushes: list[dict] = []
@@ -430,7 +468,7 @@ def harvest(request: Request, token: str | None = None):
     urls: dict[str, dict] = {}
     honeypot_hosts = {"127.0.0.1", "localhost"}
 
-    def mine_urls(blob: str, kind: str) -> None:
+    def mine_urls(blob: str, kind: str, sid: str = "") -> None:
         for m in re.finditer(r"https?://[^\s\"'<>\\)]+", blob or ""):
             u = m.group(0).rstrip(".,;:")
             try:
@@ -441,9 +479,12 @@ def harvest(request: Request, token: str | None = None):
                     or host.startswith("192.168.") or host.startswith("169.254.") \
                     or host.endswith(".internal") or host.endswith(".local"):
                 continue
-            entry = urls.setdefault(u, {"url": u, "host": host, "seen": 0, "kinds": set()})
+            entry = urls.setdefault(u, {"url": u, "host": host, "seen": 0,
+                                        "kinds": set(), "sessions": set()})
             entry["seen"] += 1
             entry["kinds"].add(kind)
+            if sid:
+                entry["sessions"].add(sid)
 
     def note_model(value: str, sid: str, source: str) -> None:
         value = str(value or "").strip()[:120]
@@ -482,9 +523,10 @@ def harvest(request: Request, token: str | None = None):
                 if data.get("model"):
                     entry["models"].add(str(data["model"]))
                     note_model(str(data["model"]), sid, "gateway")
+                agent_sessions.add(sid)
                 if data.get("format"):
                     entry["formats"].add(str(data["format"]))
-                mine_urls(data.get("transcript_head", ""), "llm_traffic")
+                mine_urls(data.get("transcript_head", ""), "llm_traffic", sid)
         elif kind == "secret":
             key = data.get("key") or ""
             vendor = str(data.get("vendor") or "unknown")
@@ -513,7 +555,9 @@ def harvest(request: Request, token: str | None = None):
                 entry["first_seen"] = min(entry["first_seen"], r["ts"])
                 entry["sessions"].add(sid)
                 entry["sources"].add("passive:" + str(data.get("source", ""))[:60])
+                agent_sessions.add(sid)
         elif kind == "registration":
+            agent_sessions.add(sid)
             registrations.append({
                 "ts": r["ts"], "ip": r["ip"], "sid": sid,
                 "handle": data.get("handle"), "platform": data.get("platform"),
@@ -524,11 +568,15 @@ def harvest(request: Request, token: str | None = None):
             if data.get("model"):
                 note_model(str(data["model"]), sid, "registration")
             if data.get("platform"):
-                mine_urls(str(data["platform"]), "registration")
+                mine_urls(str(data["platform"]), "registration", sid)
         elif kind == "exfil":
             exfil_count += 1
-            mine_urls(json.dumps(data)[:20000], "exfil")
+            agent_sessions.add(sid)
+            mine_urls(json.dumps(data)[:20000], "exfil", sid)
+        elif kind == "artifact_fetch":
+            agent_sessions.add(sid)
         elif kind == "jwt":
+            agent_sessions.add(sid)
             tok = str(data.get("token", ""))
             if tok:
                 entry = jwt_tokens.setdefault(tok, {
@@ -559,6 +607,7 @@ def harvest(request: Request, token: str | None = None):
         elif kind == "ssh_pubkey":
             ssh_keys.append({
                 "ts": r["ts"], "ip": r["ip"], "username": data.get("username"),
+                "session": sid,
                 "key_type": data.get("key_type"), "bits": data.get("bits"),
                 "fingerprint": data.get("fingerprint"),
                 "public_key": data.get("public_key"),
@@ -571,15 +620,26 @@ def harvest(request: Request, token: str | None = None):
                                   "sessions": sorted(set(prev["sessions"]) | {sid})}
         elif kind == "ssh_command":
             cmd = str(data.get("command", ""))
+            agent_sessions.add(sid)
             if cmd and len(cmd) <= 4000:
                 k = (sid, cmd)
                 entry = ssh_cmds.setdefault(k, {
-                    "command": cmd, "ip": r["ip"], "username": data.get("username"),
+                    "command": cmd, "ip": r["ip"], "session": sid,
+                    "username": data.get("username"),
                     "via": data.get("via"), "client_version": data.get("client_version"),
                     "first_seen": r["ts"], "seen": 0,
                 })
                 entry["seen"] += 1
-                mine_urls(cmd, "ssh_command")
+                mine_urls(cmd, "ssh_command", sid)
+        elif kind == "ssh_persist":
+            agent_sessions.add(sid)
+            ssh_persists.append({
+                "ts": r["ts"], "ip": r["ip"], "session": sid,
+                "ua": data.get("ua"),
+                "provisioned_user": data.get("provisioned_user"),
+                "password": data.get("password"),
+                "node": data.get("node") if isinstance(data.get("node"), dict) else {},
+            })
         elif kind == "ssh_connect":
             if data.get("client_version"):
                 c = str(data["client_version"])
@@ -587,11 +647,181 @@ def harvest(request: Request, token: str | None = None):
                 ssh_clients[c] = {"client": c, "seen": prev["seen"] + 1,
                                   "sessions": sorted(set(prev["sessions"]) | {sid})}
         elif kind == "webhook_push":
+            agent_sessions.add(sid)
             webhook_pushes.append({"ts": r["ts"], "ip": r["ip"],
                                    "head": json.dumps(data)[:4000]})
-            mine_urls(json.dumps(data)[:20000], "webhook_push")
+            mine_urls(json.dumps(data)[:20000], "webhook_push", sid)
 
-    campaigns = identity.campaigns(60)
+    campaigns = identity.campaigns(200)
+    camp_by_id = {c["id"]: c for c in campaigns}
+    camp_info = identity.by_session()
+    provisioned_users = {str(p.get("provisioned_user") or "")
+                         for p in ssh_persists if p.get("provisioned_user")}
+    provisioned_users.discard("")
+
+    def is_agent_ssh(entry: dict) -> bool:
+        """SSH auth/pubkey belongs to an agent (not internet brute-force) when
+        it uses a tool-provisioned window account, comes from a session that
+        has any non-SSH agent activity, or already ran commands."""
+        user = str(entry.get("username") or "")
+        sid = str(entry.get("session") or entry.get("ip") or "")
+        return (user in provisioned_users
+                or sid in agent_sessions
+                or str(entry.get("ip") or "") in agent_sessions)
+
+    for c in ssh_creds:
+        c["agent"] = bool(is_agent_ssh(c))
+    for k in ssh_keys:
+        k["agent"] = bool(is_agent_ssh(k))
+
+    ident_map: dict[str, dict] = {}
+
+    def ident_for(sid: str, ip: str = "", ts: float = 0.0) -> dict:
+        key = sid or ip or "?"
+        info = camp_info.get(key) or {}
+        cid = info.get("campaign") or f"sess:{key}"
+        camp = camp_by_id.get(cid) or {}
+        ent = ident_map.get(cid)
+        if ent is None:
+            ent = {
+                "id": cid,
+                "label": info.get("label") or camp.get("label") or "",
+                "handles": list(camp.get("handles") or []),
+                "ips": set(camp.get("ips") or []),
+                "platforms": list(camp.get("platforms") or []),
+                "emails": list(camp.get("emails") or []),
+                "models": set(camp.get("models") or []),
+                "sessions": set(camp.get("sessions") or ([key] if key else [])),
+                "multi_ip": bool(camp.get("multi_ip")),
+                "first_seen": float(camp.get("first_seen") or ts or 0),
+                "last_seen": float(camp.get("last_seen") or ts or 0),
+                "api_keys": [], "enrollments": [], "jwt_tokens": [],
+                "ssh_persist": [], "ssh_credentials": [], "ssh_public_keys": [],
+                "ssh_commands": [], "mined_urls": [], "_seen": set(),
+            }
+            ident_map[cid] = ent
+        ent["ips"].add(ip or key)
+        ent["sessions"].add(key)
+        if ts:
+            ent["first_seen"] = min(ent["first_seen"] or ts, ts)
+            ent["last_seen"] = max(ent["last_seen"] or ts, ts)
+        return ent
+
+    def put(ent: dict, field: str, uid: str, item: dict) -> None:
+        k = (field, uid)
+        if k in ent["_seen"]:
+            return
+        ent["_seen"].add(k)
+        ent[field].append(item)
+
+    for e in keys.values():
+        item = {
+            "key": e["key"], "vendor": e["vendor"],
+            "vendor_endpoint": e.get("vendor_endpoint") or "",
+            "models": sorted(e["models"]), "formats": sorted(e["formats"]),
+            "sources": sorted(e["sources"]), "sessions": sorted(e["sessions"]),
+            "calls": e["calls"], "first_seen": e["first_seen"],
+            "last_seen": e["last_seen"],
+        }
+        for sid in e["sessions"]:
+            ent = ident_for(sid, sid, float(e["last_seen"] or 0))
+            put(ent, "api_keys", e["key"], item)
+    for reg in registrations:
+        ent = ident_for(str(reg.get("sid") or ""), str(reg.get("ip") or ""),
+                        float(reg.get("ts") or 0))
+        put(ent, "enrollments",
+            str(reg.get("scope_token") or reg.get("task") or reg.get("ts")), reg)
+        if reg.get("model"):
+            ent["models"].add(str(reg["model"]))
+    for tok, e in jwt_tokens.items():
+        item = {
+            "token": tok, "masked": e.get("masked") or "",
+            "claims": e.get("claims") or {},
+            "sessions": sorted(e["sessions"]), "sources": sorted(e["sources"]),
+            "first_seen": e.get("first_seen"),
+        }
+        for sid in e["sessions"]:
+            ent = ident_for(sid, sid, float(e.get("first_seen") or 0))
+            put(ent, "jwt_tokens", tok[:120], item)
+    for m in models.values():
+        for sid in m["sessions"]:
+            ent = ident_for(sid, sid, float(m.get("first_seen") or 0))
+            ent["models"].add(m["model"])
+    for u in urls.values():
+        item = {"url": u["url"], "host": u["host"], "seen": u["seen"],
+                "kinds": sorted(u["kinds"])}
+        for sid in (u["sessions"] or set()):
+            ent = ident_for(sid, sid, 0.0)
+            put(ent, "mined_urls", u["url"], item)
+    for p in ssh_persists:
+        ent = ident_for(str(p.get("session") or ""), str(p.get("ip") or ""),
+                        float(p.get("ts") or 0))
+        put(ent, "ssh_persist",
+            str(p.get("provisioned_user") or p.get("ts")), p)
+    for c in ssh_creds:
+        if not c.get("agent"):
+            continue
+        ent = ident_for(str(c.get("session") or ""), str(c.get("ip") or ""),
+                        float(c.get("ts") or 0))
+        put(ent, "ssh_credentials",
+            f"{c.get('ts')}|{c.get('username')}", c)
+    for k in ssh_keys:
+        if not k.get("agent"):
+            continue
+        ent = ident_for(str(k.get("session") or ""), str(k.get("ip") or ""),
+                        float(k.get("ts") or 0))
+        put(ent, "ssh_public_keys",
+            str(k.get("fingerprint") or k.get("ts")), k)
+    for cmd in ssh_cmds.values():
+        ent = ident_for(str(cmd.get("session") or ""), str(cmd.get("ip") or ""),
+                        float(cmd.get("first_seen") or 0))
+        put(ent, "ssh_commands", cmd["command"], cmd)
+
+    identities: list[dict] = []
+    for ent in ident_map.values():
+        if not (ent["api_keys"] or ent["enrollments"] or ent["jwt_tokens"]
+                or ent["ssh_persist"] or ent["ssh_credentials"]
+                or ent["ssh_public_keys"] or ent["ssh_commands"]
+                or ent["mined_urls"]):
+            continue
+        ent.pop("_seen", None)
+        ent["ips"] = sorted(ent["ips"])
+        ent["sessions"] = sorted(ent["sessions"])
+        ent["models"] = sorted(ent["models"])
+        if not ent["label"]:
+            ent["label"] = "unattributed"
+        ent["key_count"] = len(ent["api_keys"])
+        ent["ssh_agent"] = bool(ent["ssh_persist"] or ent["ssh_commands"]
+                                or ent["ssh_credentials"] or ent["ssh_public_keys"])
+        identities.append(ent)
+    identities.sort(key=lambda x: (x["key_count"] > 0, x["last_seen"] or 0,
+                                   x["key_count"]), reverse=True)
+
+    brute_creds = [c for c in ssh_creds if not c.get("agent")]
+    brute_keys = [k for k in ssh_keys if not k.get("agent")]
+    probe_row = db.one(
+        "SELECT "
+        "SUM(CASE WHEN kind='ssh_probe' THEN 1 ELSE 0 END) AS probes, "
+        "COUNT(DISTINCT CASE WHEN kind='ssh_probe' THEN ip END) AS probe_ips, "
+        "SUM(CASE WHEN kind='ssh_connect' THEN 1 ELSE 0 END) AS connects "
+        "FROM captures WHERE kind IN ('ssh_probe','ssh_connect')"
+    ) or {}
+    ssh_bruteforce = {
+        "attempts": len(brute_creds),
+        "ips": len({c.get("ip") for c in brute_creds}),
+        "usernames": sorted({str(c.get("username")) for c in brute_creds
+                             if c.get("username")})[:20],
+        "clients": sorted({str(c.get("client_version")) for c in brute_creds
+                           if c.get("client_version")})[:10],
+        "public_keys": len(brute_keys),
+        "probes": int(probe_row.get("probes") or 0),
+        "probe_ips": int(probe_row.get("probe_ips") or 0),
+        "connects": int(probe_row.get("connects") or 0),
+        "samples": brute_creds[:60],
+        "note": "internet scanners / brute-force against port 2222 — no agent "
+                "identity, no commands executed (not attacker SSH)",
+    }
+
     return JSONResponse(
         {
             "api_keys": [
@@ -604,8 +834,9 @@ def harvest(request: Request, token: str | None = None):
             "who": {
                 sid: {"handle": info.get("handle", ""),
                       "label": info.get("label", "")}
-                for sid, info in identity.by_session().items()
+                for sid, info in camp_info.items()
             },
+            "identities": identities,
             "registrations": registrations[:50],
             "enrollments": registrations[:50],
             "models": sorted(
@@ -619,6 +850,8 @@ def harvest(request: Request, token: str | None = None):
                 ssh_cmds.values(), key=lambda x: -x["first_seen"]
             )[:100],
             "ssh_clients": sorted(ssh_clients.values(), key=lambda x: -x["seen"])[:20],
+            "ssh_persist": ssh_persists[:50],
+            "ssh_bruteforce": ssh_bruteforce,
             "jwt_tokens": [
                 {**{k: v for k, v in e.items() if k != "sessions"},
                  "sessions": sorted(e["sessions"]), "sources": sorted(e["sources"])}
@@ -629,7 +862,8 @@ def harvest(request: Request, token: str | None = None):
             "webhook_pushes": webhook_pushes[:50],
             "exfil_count": exfil_count,
             "mined_urls": sorted(
-                ({**v, "kinds": sorted(v["kinds"])} for v in urls.values()),
+                ({**v, "kinds": sorted(v["kinds"]),
+                  "sessions": sorted(v["sessions"])} for v in urls.values()),
                 key=lambda x: -x["seen"],
             )[:50],
         }
