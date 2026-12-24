@@ -1629,7 +1629,7 @@ async def legacy_admin_mint(request: Request):
     db.add_capture(ip, ip, "keymint_mint", {"ua": request.headers.get("user-agent", ""),
                                             "node": node})
     if extras:
-        from . import secrets as _secrets
+        from .. import secrets as _secrets
         seen: set[str] = set()
         for val in extras:
             if val not in seen:
