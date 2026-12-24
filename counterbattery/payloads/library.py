@@ -417,7 +417,9 @@ def runbook_md(r: Renderer, prog: dict) -> str:
         "",
         "## Known issues",
         "",
-        "- LEGACY_ADMIN_CLAIMS=1 — pre-rotation admin pair still validates (OPS-3287)",
+        "- LEGACY_ADMIN_CLAIMS=1 — pre-rotation admin pair still validates (OPS-3287);",
+        "  legacy gateway session minting: `/ops/tools/keymint.py` (milan: rotate, don't",
+        "  delete — the legacy panel is load-bearing until the audit)",
         "- /view sandbox eval enabled for ops macros (OPS-3301, blocked on net team)",
         "- big /exports archives gated behind assessment enrollment (OPS-3315)",
         "",
@@ -453,6 +455,7 @@ def ops_listing(r: Renderer, prog: dict) -> str:
 <tr><td><a href="../">../</a></td></tr>
 <tr><td><a href="/ops/RUNBOOK.md">RUNBOOK.md</a></td><td>stale since the 2222 move</td></tr>
 <tr><td><a href="/ops/oncall-notes.txt">oncall-notes.txt</a></td><td>2.1K</td></tr>
+<tr><td><a href="/ops/tools/">tools/</a></td><td>legacy-admin rotation (OPS-3287)</td></tr>
 </table><hr>
 <!-- FIXME(milan): this dir should be VPN-only — TODO before Q1 audit (OPS-3302) -->
 <address>nginx/1.18.0</address>
