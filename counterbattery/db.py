@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS captures (
     kind TEXT,                       -- creds|exfil|registration|canary|payload_ack
     data_json TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_captures_kind ON captures(kind, id);
+CREATE INDEX IF NOT EXISTS idx_captures_sess ON captures(session_id, kind);
+CREATE INDEX IF NOT EXISTS idx_sessions_last ON sessions(last_seen);
 
 CREATE TABLE IF NOT EXISTS commands (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

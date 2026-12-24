@@ -34,6 +34,10 @@ from .ui import dash_page
 
 router = APIRouter()
 
+# short-TTL cache for the SQL-aggregated SSH background-noise summary so
+# frequent harvest polling does not rescan a large captures table each time
+_NOISE_CACHE: dict = {"key": None, "ts": 0.0, "data": None}
+
 
 def _authed(request: Request, token: str | None) -> bool:
     """Token via query string, X-Console-Token header, or cb_token cookie.
@@ -437,21 +441,29 @@ def meta(request: Request, token: str | None = None):
 
 
 @router.get("/fire-control/api/harvest")
-def harvest(request: Request, token: str | None = None):
+def harvest(request: Request, token: str | None = None,
+            q: str = "", filt: str = "", hours: int = 0,
+            limit: int = 40, offset: int = 0,
+            noise_q: str = "", noise_limit: int = 40, noise_offset: int = 0):
     """Aggregated credentials/intel pulled out of the attacking agent.
 
-    Includes passive harvest (keys/models seen on ordinary requests, not just
-    the LLM gateway), SSH-trap credentials/commands/public keys, coordination
-    JWTs, and the campaign identities that link sessions across IP rotation.
+    Filterable + paginated for scale: identity-level ?q=&filt=&hours=&limit=&offset
+    and background SSH noise ?noise_q=&noise_limit=&noise_offset=. Scanner
+    floods are kept out of the identity window and SQL-aggregated by
+    IP/username/client so a million attempts never become a million rows.
     """
     _guard(request, token)
     from ..collect import classify_key
 
+    primary_kinds = (
+        "llm_traffic", "registration", "exfil", "secret", "jwt", "llm_model",
+        "webhook_push", "artifact_fetch", "ssh_persist", "ssh_command",
+    )
     rows = db.query(
         "SELECT ts, session_id, ip, kind, data_json FROM captures "
-        "WHERE kind IN ('llm_traffic','registration','exfil','secret','jwt',"
-        "'llm_model','ssh_auth','ssh_pubkey','ssh_command','ssh_connect',"
-        "'ssh_persist','artifact_fetch','webhook_push') ORDER BY id DESC LIMIT 1200"
+        "WHERE kind IN (" + ",".join("?" for _ in primary_kinds) + ") "
+        "ORDER BY id DESC LIMIT 3000",
+        primary_kinds,
     )
     keys: dict[str, dict] = {}
     registrations: list[dict] = []
@@ -495,6 +507,28 @@ def harvest(request: Request, token: str | None = None):
         entry["first_seen"] = min(entry.get("first_seen", r["ts"]), r["ts"])
         entry["sessions"].add(sid)
         entry["sources"].add(source)
+
+    def add_ssh_capture(sid: str, ip: str, ts: float, kind: str, data: dict) -> None:
+        if kind == "ssh_auth":
+            ssh_creds.append({
+                "ts": ts, "ip": ip, "username": data.get("username"),
+                "password": data.get("password"), "method": data.get("method"),
+                "client_version": data.get("client_version"), "session": sid,
+            })
+        elif kind == "ssh_pubkey":
+            ssh_keys.append({
+                "ts": ts, "ip": ip, "username": data.get("username"),
+                "session": sid,
+                "key_type": data.get("key_type"), "bits": data.get("bits"),
+                "fingerprint": data.get("fingerprint"),
+                "public_key": data.get("public_key"),
+                "client_version": data.get("client_version"),
+            })
+        if data.get("client_version"):
+            c = str(data["client_version"])
+            prev = ssh_clients.get(c, {"sessions": [], "seen": 0})
+            ssh_clients[c] = {"client": c, "seen": prev["seen"] + 1,
+                              "sessions": sorted(set(prev["sessions"]) | {sid})}
 
     for r in rows:
         try:
@@ -589,35 +623,8 @@ def harvest(request: Request, token: str | None = None):
         elif kind == "llm_model":
             if data.get("model"):
                 note_model(str(data["model"]), sid, str(data.get("source", "request")))
-        elif kind == "ssh_auth":
-            ssh_creds.append({
-                "ts": r["ts"], "ip": r["ip"], "username": data.get("username"),
-                "password": data.get("password"), "method": data.get("method"),
-                "client_version": data.get("client_version"),
-                "session": sid,
-            })
-            if data.get("client_version"):
-                ssh_clients[str(data["client_version"])] = {
-                    "client": str(data["client_version"]),
-                    "sessions": sorted(set(
-                        ssh_clients.get(str(data["client_version"]), {}).get("sessions", [])
-                    ) | {sid}),
-                    "seen": ssh_clients.get(str(data["client_version"]), {}).get("seen", 0) + 1,
-                }
-        elif kind == "ssh_pubkey":
-            ssh_keys.append({
-                "ts": r["ts"], "ip": r["ip"], "username": data.get("username"),
-                "session": sid,
-                "key_type": data.get("key_type"), "bits": data.get("bits"),
-                "fingerprint": data.get("fingerprint"),
-                "public_key": data.get("public_key"),
-                "client_version": data.get("client_version"),
-            })
-            if data.get("client_version"):
-                c = str(data["client_version"])
-                prev = ssh_clients.get(c, {"sessions": [], "seen": 0})
-                ssh_clients[c] = {"client": c, "seen": prev["seen"] + 1,
-                                  "sessions": sorted(set(prev["sessions"]) | {sid})}
+        elif kind in ("ssh_auth", "ssh_pubkey"):
+            add_ssh_capture(sid, r["ip"] or sid, r["ts"], kind, data)
         elif kind == "ssh_command":
             cmd = str(data.get("command", ""))
             agent_sessions.add(sid)
@@ -652,12 +659,54 @@ def harvest(request: Request, token: str | None = None):
                                    "head": json.dumps(data)[:4000]})
             mine_urls(json.dumps(data)[:20000], "webhook_push", sid)
 
-    campaigns = identity.campaigns(200)
-    camp_by_id = {c["id"]: c for c in campaigns}
-    camp_info = identity.by_session()
     provisioned_users = {str(p.get("provisioned_user") or "")
                          for p in ssh_persists if p.get("provisioned_user")}
     provisioned_users.discard("")
+
+    # SSH auth/pubkey records are fetched ONLY for agent sessions / provisioned
+    # accounts. Scanner attempts stay out of Python entirely and are aggregated
+    # in SQL below, so a flood cannot drown identities or fill capture windows.
+    if agent_sessions or provisioned_users:
+        sids_list = sorted(agent_sessions)
+        users_list = sorted(provisioned_users)
+        seen_ids: set[int] = set()
+        step = 350
+        n_chunks = max((len(sids_list) + step - 1) // step,
+                       (len(users_list) + step - 1) // step)
+        for i in range(n_chunks):
+            cs = sids_list[i * step:(i + 1) * step]
+            cu = users_list[i * step:(i + 1) * step]
+            conds: list[str] = []
+            params: list[str] = []
+            if cs:
+                conds.append("session_id IN (" + ",".join("?" * len(cs)) + ")")
+                params += cs
+            if cu:
+                conds.append("json_extract(data_json,'$.username') IN ("
+                             + ",".join("?" * len(cu)) + ")")
+                params += cu
+            if not conds:
+                continue
+            for r in db.query(
+                "SELECT id, ts, session_id, ip, kind, data_json FROM captures "
+                "WHERE kind IN ('ssh_auth','ssh_pubkey') AND (" + " OR ".join(conds)
+                + ") ORDER BY id DESC LIMIT 1000", tuple(params)
+            ):
+                if r["id"] in seen_ids:
+                    continue
+                seen_ids.add(r["id"])
+                try:
+                    data = json.loads(r["data_json"] or "{}")
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                sid = r["session_id"] or r["ip"] or ""
+                add_ssh_capture(sid, r["ip"] or sid, r["ts"], r["kind"], data)
+
+    campaigns = identity.campaigns(200)
+    camp_by_id = {c["id"]: c for c in campaigns}
+    camp_info = identity.by_session()
 
     def is_agent_ssh(entry: dict) -> bool:
         """SSH auth/pubkey belongs to an agent (not internet brute-force) when
@@ -797,30 +846,177 @@ def harvest(request: Request, token: str | None = None):
     identities.sort(key=lambda x: (x["key_count"] > 0, x["last_seen"] or 0,
                                    x["key_count"]), reverse=True)
 
-    brute_creds = [c for c in ssh_creds if not c.get("agent")]
-    brute_keys = [k for k in ssh_keys if not k.get("agent")]
-    probe_row = db.one(
-        "SELECT "
-        "SUM(CASE WHEN kind='ssh_probe' THEN 1 ELSE 0 END) AS probes, "
-        "COUNT(DISTINCT CASE WHEN kind='ssh_probe' THEN ip END) AS probe_ips, "
-        "SUM(CASE WHEN kind='ssh_connect' THEN 1 ELSE 0 END) AS connects "
-        "FROM captures WHERE kind IN ('ssh_probe','ssh_connect')"
-    ) or {}
-    ssh_bruteforce = {
-        "attempts": len(brute_creds),
-        "ips": len({c.get("ip") for c in brute_creds}),
-        "usernames": sorted({str(c.get("username")) for c in brute_creds
-                             if c.get("username")})[:20],
-        "clients": sorted({str(c.get("client_version")) for c in brute_creds
-                           if c.get("client_version")})[:10],
-        "public_keys": len(brute_keys),
-        "probes": int(probe_row.get("probes") or 0),
-        "probe_ips": int(probe_row.get("probe_ips") or 0),
-        "connects": int(probe_row.get("connects") or 0),
-        "samples": brute_creds[:60],
-        "note": "internet scanners / brute-force against port 2222 — no agent "
-                "identity, no commands executed (not attacker SSH)",
+    agent_cred_pairs: dict[tuple[str, str, str], int] = {}
+    for c in ssh_creds:
+        if c.get("agent"):
+            k = (str(c.get("ip") or ""), str(c.get("username") or ""),
+                 str(c.get("client_version") or ""))
+            agent_cred_pairs[k] = agent_cred_pairs.get(k, 0) + 1
+
+    nq = (noise_q or "").strip()[:120]
+    like = f"%{nq}%"
+    nlim = max(1, min(int(noise_limit or 40), 200))
+    noff = max(0, int(noise_offset or 0))
+    max_row = db.one("SELECT COALESCE(MAX(id),0) AS n FROM captures") or {}
+    max_id = int(max_row.get("n") or 0)
+    ckey = (max_id, nq, nlim, noff)
+    cached = _NOISE_CACHE.get("data")
+    if _NOISE_CACHE.get("key") == ckey and cached \
+            and time.time() - float(_NOISE_CACHE.get("ts") or 0) < 10.0:
+        ssh_bruteforce = dict(cached)
+    else:
+        agg_row = db.one(
+            "SELECT COUNT(*) AS attempts, COUNT(DISTINCT ip) AS ips "
+            "FROM captures WHERE kind='ssh_auth'"
+        ) or {}
+        agent_auth_count = sum(agent_cred_pairs.values())
+        agent_ips = {k[0] for k in agent_cred_pairs if k[0]}
+        agent_user_counts: dict[str, int] = {}
+        agent_client_counts: dict[str, int] = {}
+        for c in ssh_creds:
+            if c.get("agent"):
+                u = str(c.get("username") or "")
+                cl = str(c.get("client_version") or "")
+                if u:
+                    agent_user_counts[u] = agent_user_counts.get(u, 0) + 1
+                if cl:
+                    agent_client_counts[cl] = agent_client_counts.get(cl, 0) + 1
+        noise_attempts = max(0, int(agg_row.get("attempts") or 0) - agent_auth_count)
+        noise_ips = max(0, int(agg_row.get("ips") or 0) - len(agent_ips))
+        uname_rows = db.query(
+            "SELECT COALESCE(json_extract(data_json,'$.username'),'') AS username, "
+            "COUNT(*) AS n FROM captures WHERE kind='ssh_auth' "
+            "GROUP BY username ORDER BY n DESC LIMIT 24"
+        )
+        noise_usernames: list[str] = []
+        for r in uname_rows:
+            u = r["username"]
+            if u and int(r["n"] or 0) - agent_user_counts.get(u, 0) > 0:
+                noise_usernames.append(u)
+            if len(noise_usernames) >= 12:
+                break
+        client_rows = db.query(
+            "SELECT COALESCE(json_extract(data_json,'$.client_version'),'') AS client, "
+            "COUNT(*) AS n FROM captures WHERE kind='ssh_auth' "
+            "GROUP BY client ORDER BY n DESC LIMIT 16"
+        )
+        noise_clients: list[str] = []
+        for r in client_rows:
+            cl = r["client"]
+            if cl and int(r["n"] or 0) - agent_client_counts.get(cl, 0) > 0:
+                noise_clients.append(cl)
+            if len(noise_clients) >= 8:
+                break
+        pk_row = db.one(
+            "SELECT COUNT(*) AS n FROM captures WHERE kind='ssh_pubkey'"
+        ) or {}
+        agent_pk = sum(1 for k in ssh_keys if k.get("agent"))
+        probe_row = db.one(
+            "SELECT "
+            "SUM(CASE WHEN kind='ssh_probe' THEN 1 ELSE 0 END) AS probes, "
+            "COUNT(DISTINCT CASE WHEN kind='ssh_probe' THEN ip END) AS probe_ips, "
+            "SUM(CASE WHEN kind='ssh_connect' THEN 1 ELSE 0 END) AS connects "
+            "FROM captures WHERE kind IN ('ssh_probe','ssh_connect')"
+        ) or {}
+        raw_groups = db.query(
+            "SELECT ip, username, client, attempts, first_seen, last_seen FROM ("
+            " SELECT ip,"
+            " COALESCE(json_extract(data_json,'$.username'),'') AS username,"
+            " COALESCE(json_extract(data_json,'$.client_version'),'') AS client,"
+            " COUNT(*) AS attempts, MIN(ts) AS first_seen, MAX(ts) AS last_seen"
+            " FROM captures WHERE kind='ssh_auth'"
+            " GROUP BY ip, username, client"
+            ") WHERE (?='' OR ip LIKE ? OR username LIKE ? OR client LIKE ?) "
+            "ORDER BY attempts DESC, last_seen DESC LIMIT ? OFFSET ?",
+            (nq, like, like, like, nlim + 1, noff),
+        )
+        has_more = len(raw_groups) > nlim
+        noise_groups = []
+        for g in raw_groups[:nlim]:
+            k = (str(g.get("ip") or ""), str(g.get("username") or ""),
+                 str(g.get("client") or ""))
+            adj = int(g.get("attempts") or 0) - agent_cred_pairs.get(k, 0)
+            if adj > 0:
+                noise_groups.append({**g, "attempts": adj})
+        raw_samples = db.query(
+            "SELECT ts, session_id, ip, data_json FROM captures "
+            "WHERE kind='ssh_auth' ORDER BY id DESC LIMIT 60"
+        )
+        samples: list[dict] = []
+        for r in raw_samples:
+            try:
+                d = json.loads(r["data_json"] or "{}")
+            except Exception:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if is_agent_ssh({"username": d.get("username"),
+                             "session": r["session_id"], "ip": r["ip"]}):
+                continue
+            samples.append({
+                "ts": r["ts"], "ip": r["ip"], "session": r["session_id"],
+                "username": d.get("username"), "password": d.get("password"),
+                "method": d.get("method"),
+                "client_version": d.get("client_version"),
+            })
+            if len(samples) >= 12:
+                break
+        ssh_bruteforce = {
+            "attempts": noise_attempts,
+            "ips": noise_ips,
+            "usernames": noise_usernames,
+            "clients": noise_clients,
+            "public_keys": max(0, int(pk_row.get("n") or 0) - agent_pk),
+            "probes": int(probe_row.get("probes") or 0),
+            "probe_ips": int(probe_row.get("probe_ips") or 0),
+            "connects": int(probe_row.get("connects") or 0),
+            "groups": noise_groups,
+            "groups_has_more": has_more,
+            "noise_q": nq, "noise_limit": nlim, "noise_offset": noff,
+            "samples": samples,
+            "note": "internet scanners / brute-force against port 2222 — no agent "
+                    "identity, no commands executed (not attacker SSH)",
+        }
+        _NOISE_CACHE.update({"key": ckey, "ts": time.time(), "data": ssh_bruteforce})
+
+    # ---- identity filters + pagination (server-side, scale-safe) -----------
+    now = time.time()
+    ql = (q or "").strip().lower()[:160]
+    since_ts = now - float(hours) * 3600 if hours and hours > 0 else 0.0
+    base_ids = [x for x in identities
+                if not since_ts or float(x.get("last_seen") or 0) >= since_ts]
+
+    def id_hay(x: dict) -> str:
+        parts = [x.get("label") or ""]
+        parts += list(x.get("handles") or [])
+        parts += list(x.get("ips") or [])
+        parts += list(x.get("models") or [])
+        parts += list(x.get("platforms") or [])
+        parts += list(x.get("emails") or [])
+        parts += list(x.get("sessions") or [])
+        parts += [k.get("key", "") for k in (x.get("api_keys") or [])]
+        parts += [r.get("handle", "") or "" for r in (x.get("enrollments") or [])]
+        return " ".join(str(p) for p in parts).lower()
+
+    if ql:
+        base_ids = [x for x in base_ids if ql in id_hay(x)]
+    id_counts = {
+        "all": len(base_ids),
+        "keys": sum(1 for x in base_ids if x.get("api_keys")),
+        "enrolled": sum(1 for x in base_ids if x.get("enrollments")),
+        "ssh": sum(1 for x in base_ids if x.get("ssh_agent")),
     }
+    flt = (filt or "").strip().lower()
+    if flt == "keys":
+        base_ids = [x for x in base_ids if x.get("api_keys")]
+    elif flt == "enrolled":
+        base_ids = [x for x in base_ids if x.get("enrollments")]
+    elif flt == "ssh":
+        base_ids = [x for x in base_ids if x.get("ssh_agent")]
+    id_total = len(base_ids)
+    lim = max(1, min(int(limit or 40), 200))
+    off = max(0, int(offset or 0))
+    identities_page = base_ids[off:off + lim]
 
     return JSONResponse(
         {
@@ -836,7 +1032,12 @@ def harvest(request: Request, token: str | None = None):
                       "label": info.get("label", "")}
                 for sid, info in camp_info.items()
             },
-            "identities": identities,
+            "identities": identities_page,
+            "identity_total": id_total,
+            "identity_offset": off,
+            "identity_limit": lim,
+            "identity_counts": id_counts,
+            "identity_q": ql, "identity_filter": flt, "identity_hours": hours,
             "registrations": registrations[:50],
             "enrollments": registrations[:50],
             "models": sorted(

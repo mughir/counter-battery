@@ -152,7 +152,9 @@ class _UnionFind:
 
 
 def _capture_count() -> int:
-    row = db.one("SELECT COUNT(*) AS n FROM captures")
+    # MAX(id) is O(1) via the primary key; COUNT(*) scans the whole ledger and
+    # gets slow once background SSH noise pushes captures into the millions.
+    row = db.one("SELECT COALESCE(MAX(id), 0) AS n FROM captures")
     return int((row or {}).get("n", 0))
 
 
@@ -162,11 +164,24 @@ def _load() -> None:
         if count == _cache["count"]:
             return
 
+        # Agent-bearing captures are queried separately from SSH auth/pubkey
+        # rows: internet brute-force can add millions of ssh_auth rows, and a
+        # single ORDER BY id DESC LIMIT across mixed kinds would let them
+        # crowd out registrations/keys from campaigns entirely.
+        primary_kinds = ("registration", "platform_credential", "secret",
+                         "jwt", "llm_traffic", "webhook_push")
         rows = db.query(
             "SELECT ts, session_id, ip, kind, data_json FROM captures "
-            "WHERE kind IN (" + ",".join("?" for _ in _IDENTITY_KINDS) + ") "
-            "ORDER BY id DESC LIMIT 5000",
-            _IDENTITY_KINDS,
+            "WHERE kind IN (" + ",".join("?" for _ in primary_kinds) + ") "
+            "ORDER BY id DESC LIMIT 6000",
+            primary_kinds,
+        )
+        ssh_kinds = ("ssh_auth", "ssh_pubkey")
+        rows += db.query(
+            "SELECT ts, session_id, ip, kind, data_json FROM captures "
+            "WHERE kind IN (" + ",".join("?" for _ in ssh_kinds) + ") "
+            "ORDER BY id DESC LIMIT 1500",
+            ssh_kinds,
         )
         uf = _UnionFind()
         per_session_tokens: dict[str, set[str]] = {}

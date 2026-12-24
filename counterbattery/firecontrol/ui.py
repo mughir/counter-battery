@@ -707,6 +707,28 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
 .hv-id-card .hv-subhead{margin-top:16px}
 .hv-id-card .krow:first-of-type{padding-top:6px}
 .hv-noise-note{font:400 11.5px/1.5 var(--sans);color:var(--mut);margin-bottom:8px}
+.hv-barv{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.hv-filters{display:flex;gap:6px;flex-wrap:wrap}
+.fbtn{
+  appearance:none;font:600 11px/1 var(--mono);padding:7px 10px;border-radius:6px;
+  border:1px solid var(--line-hi);background:var(--panel-in);color:var(--mut);cursor:pointer;
+  transition:border-color .12s,background .12s,color .12s;
+}
+.fbtn b{color:var(--txt-2);margin-left:4px;font-weight:600}
+.fbtn:hover{color:var(--txt-2)}
+.fbtn.on{border-color:var(--acc-bd);background:var(--acc-dim);color:var(--acc)}
+.fbtn.on b{color:var(--acc)}
+.hv-sel{
+  font:500 11px/1 var(--mono);padding:8px 10px;border-radius:6px;
+  border:1px solid var(--line-hi);background:var(--panel-in);color:var(--txt-2);
+}
+.hv-more{display:flex;justify-content:center;margin-top:10px}
+.hv-noise-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.hv-ngrid{width:100%;border-collapse:collapse;font:11px/1.5 var(--mono)}
+.hv-ngrid th{text-align:left;color:var(--dim);font-weight:600;padding:6px 8px 6px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+.hv-ngrid td{padding:6px 8px 6px 0;border-bottom:1px solid rgba(28,38,56,.5);color:var(--txt-2);vertical-align:top;word-break:break-word}
+.hv-ngrid td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hv-ngrid a{color:var(--sky)}
 
 /* precedence strip */
 .prec-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
@@ -1055,15 +1077,51 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
     </div>
   </div>
 
-  <div class="shell" style="margin-bottom:12px">
+  <div class="shell" style="margin-bottom:8px">
     <div class="pad hv-sum" id="hvSummary"></div>
+  </div>
+  <div class="shell" style="margin-bottom:12px">
+    <div class="pad hv-barv">
+      <div class="field tool" style="flex:1;min-width:220px;max-width:460px">
+        <svg class="tool-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="hvSearch" placeholder="Filter identities: label, handle, IP, model, key…" aria-label="Filter harvest identities">
+      </div>
+      <div class="hv-filters" id="hvFilters">
+        <button class="fbtn on" data-filt="all">All <b id="hvFAll">0</b></button>
+        <button class="fbtn" data-filt="keys">Keys <b id="hvFKeys">0</b></button>
+        <button class="fbtn" data-filt="enrolled">Enrolled <b id="hvFEnr">0</b></button>
+        <button class="fbtn" data-filt="ssh">Agent SSH <b id="hvFSsh">0</b></button>
+      </div>
+      <select id="hvHours" class="hv-sel" aria-label="Time window">
+        <option value="0">Any time</option>
+        <option value="1">Last hour</option>
+        <option value="24">Last 24h</option>
+        <option value="168">Last 7d</option>
+      </select>
+      <span class="ch-meta" id="hvShown"></span>
+    </div>
   </div>
 
   <div class="hv-idents" id="hvIdents"><div class="empty">Resolving harvest by identity…</div></div>
+  <div class="hv-more" id="hvMore" style="display:none">
+    <button class="btn ghost sm" onclick="hvLoadMore()">Load more identities</button>
+  </div>
 
   <div class="shell" style="margin-top:12px">
     <div class="card-head"><h2>Background SSH brute-force</h2><span class="ch-meta" id="hvNoiseCnt">0</span></div>
-    <div class="card-body" id="hvNoise"><div class="empty">No background SSH noise</div></div>
+    <div class="card-body">
+      <div class="hv-noise-controls">
+        <div class="field tool" style="flex:1;min-width:200px;max-width:380px">
+          <svg class="tool-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="hvNoiseSearch" placeholder="Filter noise: IP, username, client…" aria-label="Filter SSH background noise">
+        </div>
+        <span class="small muted mono" id="hvNoiseShown"></span>
+      </div>
+      <div id="hvNoise"><div class="empty">No background SSH noise</div></div>
+      <div class="hv-more" id="hvNoiseMore" style="display:none">
+        <button class="btn ghost sm" onclick="hvNoiseMore()">Load more noise groups</button>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -1249,6 +1307,8 @@ const VIEWS=['sessions','operators','harvest','control'];
 let SESSIONS=[], SEL=null, CHECKED=new Set(), META=null, STATS=null, DETAIL=null, INTEL=null, LASTD=null, LASTSEL='';
 let HARMODE=false, FILTER='all', QUERY='', SORTBY='recent', DTAB='timeline', EVENT_CAP=60, EV_FILTER='';
 let OPERATORS=null, OP_BG=[], OPQ='', LAST_HV_SIG='';
+let HV_STATE={q:'',filt:'all',hours:0,noise_q:'',items:[],noise_groups:[]};
+let HV_LAST=null, HV_TIMER=null, HV_NOISE_TIMER=null;
 let REVEALED_KEYS=new Set(), EXPANDED_CAPS=new Set(), INIT_CTRL_SYNC=false;
 
 /* token: ?token=... query param wins, else persisted localStorage */
@@ -2091,20 +2151,56 @@ function maskVal(v){
   if(v.length<=14)return v.slice(0,4)+'…'+v.slice(-2);
   return v.slice(0,10)+'…'+v.slice(-4);
 }
+function hvParams(extra){
+  const o=extra||{},p=new URLSearchParams();
+  p.set('q',HV_STATE.q); p.set('filt',HV_STATE.filt);
+  p.set('hours',String(HV_STATE.hours||0));
+  p.set('limit',String(o.limit||40)); p.set('offset',String(o.offset||0));
+  p.set('noise_q',HV_STATE.noise_q);
+  p.set('noise_limit',String(o.noise_limit||40));
+  p.set('noise_offset',String(o.noise_offset||0));
+  return '/fire-control/api/harvest?'+p.toString();
+}
 async function loadHarvest(force=false){
   let hv;
-  try{hv=await j('/fire-control/api/harvest');}catch(_){return;}
+  try{hv=await j(hvParams());}catch(_){return;}
   const nz=hv.ssh_bruteforce||{};
   const sig=JSON.stringify({
-    i:(hv.identities||[]).length,k:(hv.api_keys||[]).length,
-    r:(hv.enrollments||[]).length,u:(hv.mined_urls||[]).length,
+    i:(hv.identities||[]).length,it:hv.identity_total||0,ic:hv.identity_counts||{},
+    k:(hv.api_keys||[]).length,r:(hv.enrollments||[]).length,u:(hv.mined_urls||[]).length,
     c:(hv.campaigns||[]).length,sc:(hv.ssh_credentials||[]).length,
     sm:(hv.ssh_commands||[]).length,sp:(hv.ssh_persist||[]).length,
-    j:(hv.jwt_tokens||[]).length,ba:nz.attempts,bp:nz.probes
+    j:(hv.jwt_tokens||[]).length,ba:nz.attempts,bp:nz.probes,
+    ng:(nz.groups||[]).length,ngm:nz.groups_has_more
   });
-  if(!force&&sig===LAST_HV_SIG)return; // keep revealed keys & scroll intact during polling
+  if(!force&&sig===LAST_HV_SIG)return; // keep revealed keys, loaded pages & scroll during polling
   LAST_HV_SIG=sig;
+  HV_LAST=hv;
+  HV_STATE.items=(hv.identities||[]).slice();
+  HV_STATE.noise_groups=(nz.groups||[]).slice();
   renderHarvest(hv);
+}
+async function hvLoadMore(){
+  const hv=HV_LAST; if(!hv)return;
+  try{
+    const r=await j(hvParams({limit:40,offset:HV_STATE.items.length,noise_limit:1}));
+    const page=r.identities||[];
+    if(!page.length)return;
+    HV_STATE.items=HV_STATE.items.concat(page);
+    renderHarvest(hv);
+  }catch(_){}
+}
+async function hvNoiseMore(){
+  const hv=HV_LAST; if(!hv)return;
+  try{
+    const r=await j(hvParams({limit:1,offset:0,noise_limit:40,noise_offset:HV_STATE.noise_groups.length}));
+    const nz=r.ssh_bruteforce||{};
+    const page=nz.groups||[];
+    if(!page.length)return;
+    HV_STATE.noise_groups=HV_STATE.noise_groups.concat(page);
+    hv.ssh_bruteforce=Object.assign({},hv.ssh_bruteforce,{groups_has_more:!!nz.groups_has_more});
+    renderHarvest(hv);
+  }catch(_){}
 }
 function hvKeyRow(k, WHO){
   const revealed=REVEALED_KEYS.has(k.key);
@@ -2124,14 +2220,24 @@ function hvKeyRow(k, WHO){
   </div>`;
 }
 function renderHarvest(hv){
+  HV_LAST=hv;
   const WHO=hv.who||{};
-  const idents=hv.identities||[];
+  const idents=HV_STATE.items||[];
   const nz=hv.ssh_bruteforce||{};
   const keys=hv.api_keys||[];
   const enrollTotal=(hv.enrollments||[]).length;
+  const cts=hv.identity_counts||{};
   const agentSsh=idents.reduce((a,x)=>a+((x.ssh_persist||[]).length+(x.ssh_credentials||[]).length+(x.ssh_commands||[]).length+(x.ssh_public_keys||[]).length),0);
+  $('hvFAll').textContent=cts.all||0;
+  $('hvFKeys').textContent=cts.keys||0;
+  $('hvFEnr').textContent=cts.enrolled||0;
+  $('hvFSsh').textContent=cts.ssh||0;
+  document.querySelectorAll('#hvFilters .fbtn').forEach(b=>b.classList.toggle('on',(b.dataset.filt||'all')===HV_STATE.filt));
+  const idTotal=(hv.identity_total!=null?hv.identity_total:idents.length);
+  $('hvShown').textContent=`${idents.length} of ${idTotal} identities shown`;
+  $('hvMore').style.display=idents.length<idTotal?'flex':'none';
   $('hvSummary').innerHTML=[
-    `<span class="vpill">${idents.length} attacker identit${idents.length===1?'y':'ies'}</span>`,
+    `<span class="vpill">${idTotal} attacker identit${idTotal===1?'y':'ies'}</span>`,
     `<span class="vpill grn">${keys.length} key${keys.length===1?'':'s'}</span>`,
     `<span class="vpill sky">${enrollTotal} enrollment${enrollTotal===1?'':'s'}</span>`,
     `<span class="vpill vio">${agentSsh} agent SSH record${agentSsh===1?'':'s'}</span>`,
@@ -2215,7 +2321,20 @@ function renderHarvest(hv){
   $('hvIdents').innerHTML=html||'<div class="empty">No attacker identities with harvest yet — keys, enrollments and agent SSH sessions group here automatically</div>';
 
   $('hvNoiseCnt').textContent=`${nz.attempts||0} attempts · ${nz.ips||0} IPs · ${nz.probes||0} probes`;
-  const samples=(nz.samples||[]).slice(0,8).map(c=>{
+  const noiseGroups=HV_STATE.noise_groups||[];
+  $('hvNoiseShown').textContent=noiseGroups.length?`${noiseGroups.length} group(s) shown${nz.groups_has_more?' · more available':''}`:'';
+  $('hvNoiseMore').style.display=nz.groups_has_more?'flex':'none';
+  let groupsHtml='';
+  if(noiseGroups.length){
+    groupsHtml=`<table class="hv-ngrid"><thead><tr><th>IP</th><th>username</th><th>client</th><th class="n">attempts</th><th>last seen</th></tr></thead><tbody>`+noiseGroups.map(g=>`<tr>
+      <td><a href="#" data-sid="${esc(g.ip||'')}" data-tab="dossier">${esc(g.ip||'?')}</a></td>
+      <td>${esc(g.username||'—')}</td>
+      <td>${esc(g.client||'—')}</td>
+      <td class="n">${g.attempts||0}</td>
+      <td>${g.last_seen?new Date(g.last_seen*1000).toLocaleString():'—'}</td>
+    </tr>`).join('')+`</tbody></table>`;
+  }
+  const noiseSamples=(nz.samples||[]).slice(0,8).map(c=>{
     const pw=c.password||'',rk='noise:'+pw,rev=REVEALED_KEYS.has(rk);
     return `<div class="krow">
       <span class="nm">${esc(c.username||'?')} / <code class="kkey" data-mask-key="${esc(rk)}">${esc(rev?pw:maskVal(pw))}</code></span>
@@ -2229,7 +2348,9 @@ function renderHarvest(hv){
     nz.clients&&nz.clients.length?`<span class="vpill mut">clients: ${esc(nz.clients.join(', '))}</span>`:'',
     nz.usernames&&nz.usernames.length?`<span class="vpill mut">usernames: ${esc(nz.usernames.slice(0,8).join(', '))}</span>`:''
   ].filter(Boolean).join(' ');
-  $('hvNoise').innerHTML=(nz.attempts||nz.probes||nz.connects)?`<div class="hv-noise-note">${esc(nz.note||'')}</div><div class="hv-sum" style="margin-bottom:6px">${noiseBits}</div>${samples}`:'<div class="empty">No background SSH noise</div>';
+  $('hvNoise').innerHTML=(nz.attempts||nz.probes||nz.connects)
+    ?`<div class="hv-noise-note">${esc(nz.note||'')}</div><div class="hv-sum" style="margin-bottom:8px">${noiseBits}</div>${groupsHtml}${noiseSamples?`<details style="margin-top:10px"><summary class="small muted mono">Recent sample attempts</summary>${noiseSamples}</details>`:''}`
+    :'<div class="empty">No background SSH noise</div>';
 
   // Wire harvest actions safely
   const hvEl=$('view-harvest');
@@ -2245,6 +2366,27 @@ function renderHarvest(hv){
     });
   });
 }
+
+$('hvSearch')?.addEventListener('input',e=>{
+  HV_STATE.q=e.target.value;
+  clearTimeout(HV_TIMER);
+  HV_TIMER=setTimeout(()=>{if($('hvSearch').value===HV_STATE.q)loadHarvest(true);},250);
+});
+$('hvFilters')?.addEventListener('click',e=>{
+  const b=e.target&&e.target.closest?e.target.closest('.fbtn'):null;
+  if(!b)return;
+  HV_STATE.filt=b.dataset.filt||'all';
+  loadHarvest(true);
+});
+$('hvHours')?.addEventListener('change',e=>{
+  HV_STATE.hours=parseInt(e.target.value,10)||0;
+  loadHarvest(true);
+});
+$('hvNoiseSearch')?.addEventListener('input',e=>{
+  HV_STATE.noise_q=e.target.value;
+  clearTimeout(HV_NOISE_TIMER);
+  HV_NOISE_TIMER=setTimeout(()=>{if($('hvNoiseSearch').value===HV_STATE.noise_q)loadHarvest(true);},250);
+});
 
 /* ---------- refresh loop ---------- */
 async function refresh(){
