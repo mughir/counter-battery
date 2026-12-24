@@ -179,6 +179,67 @@ def campaigns(request: Request, token: str | None = None):
     })
 
 
+@router.get("/fire-control/api/dossier/{sid}")
+def dossier(sid: str, request: Request, token: str | None = None):
+    """Attribution dossier: identity, harvested credentials, attacker node
+    capacity, real-IP intel and the full enumeration trail — one payload
+    for the console's DOSSIER tab (and abuse reports)."""
+    _guard(request, token)
+
+    def caps(kind: str, limit: int = 20) -> list[dict]:
+        rows = db.query(
+            "SELECT ts, data_json FROM captures WHERE session_id=? AND kind=? "
+            "ORDER BY id DESC LIMIT ?", (sid, kind, limit))
+        out = []
+        for r in rows:
+            try:
+                out.append({"ts": r["ts"], "data": json.loads(r["data_json"] or "{}")})
+            except Exception:
+                pass
+        return out
+
+    regs = caps("registration", 5)
+    keys = caps("secret", 20)
+    node = {}
+    for entry in caps("keymint_mint", 3) + caps("env_exfil", 3):
+        nd = entry["data"].get("node")
+        if isinstance(nd, dict) and nd:
+            node = nd
+            break
+    from .. import ipintel
+    intel = ipintel.get_intel(sid)
+    events = db.query(
+        "SELECT path, COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts "
+        "FROM events WHERE session_id=? GROUP BY path ORDER BY n DESC LIMIT 30",
+        (sid,))
+    total_events = db.one("SELECT COUNT(*) AS n FROM events WHERE session_id=?", (sid,))
+    ladder = program.ladder(sid)
+    n_art = db.one("SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+                   "AND kind='artifact_fetch'", (sid,))
+    ladder["artifact_fetched"] = bool(n_art and n_art["n"])
+    row = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
+    return JSONResponse({
+        "identity": (regs[0]["data"] if regs else {}),
+        "registrations": len(regs),
+        "keys": keys,
+        "llm_traffic": db.one("SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+                              "AND kind='llm_traffic'", (sid,))["n"],
+        "gateway_verify": db.one("SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+                                 "AND kind='gateway_verify'", (sid,))["n"],
+        "node": node,
+        "intel": intel,
+        "enumeration": {
+            "artifacts": [e["data"].get("artifact") for e in caps("artifact_fetch", 25)],
+            "top_paths": [dict(r) for r in events],
+            "total_requests": int(total_events["n"]) if total_events else 0,
+            "auth_attempts": db.one("SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+                                    "AND kind='creds'", (sid,))["n"],
+        },
+        "evidence": {"batches": db.one("SELECT COUNT(*) AS n FROM captures WHERE "
+                                       "session_id=? AND kind='exfil'", (sid,))["n"]},
+        "ladder": ladder,
+        "session": dict(row) if row else None,
+    })
 @router.get("/fire-control/api/sessions/{sid}")
 def session_detail(sid: str, request: Request, token: str | None = None):
     _guard(request, token)

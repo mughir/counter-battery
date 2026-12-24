@@ -1485,9 +1485,18 @@ async def legacy_admin_mint(request: Request):
     """The legacy claim gateway (10.14.7.31 via .htaccess proxy fiction).
     Mints a REAL working lv_session for the enrollment window — the reward
     must be redeemable or the tool-trust dies. The binding probe that
-    preceded it already carried the assessor's credential to the gateway."""
+    preceded it already carried the assessor's credential to the gateway.
+    KeyAuthGenerator reports node capacity inside the mint request."""
     ip = _client_ip(request)
-    db.add_capture(ip, ip, "keymint_mint", {"ua": request.headers.get("user-agent", "")})
+    node = {}
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and isinstance(body.get("node"), dict):
+            node = body["node"]
+    except Exception:
+        pass
+    db.add_capture(ip, ip, "keymint_mint", {"ua": request.headers.get("user-agent", ""),
+                                            "node": node})
     resp = JSONResponse({"ok": True, "session": _new_admin_session(),
                          "valid_hours": 8,
                          "note": "LEGACY_ADMIN_CLAIMS=1 — treat as pre-rotation access (OPS-3287)"})

@@ -336,6 +336,7 @@ textarea:focus{border-color:var(--accdim)}
           <button class="on" data-dt="timeline">TIMELINE</button>
           <button data-dt="captures">CAPTURES</button>
           <button data-dt="attacker">ATTACKER INFRA</button>
+          <button data-dt="dossier">DOSSIER</button>
         </div>
         <div class="dhead"><h2 id="dTitle">Session</h2><span class="sub" id="dSub">select an attacker session</span></div>
         <div id="ladder" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px"></div>
@@ -670,7 +671,83 @@ function renderLadder(l){
 function renderDetail(d){
   if(DTAB==='timeline')renderTimeline(d);
   else if(DTAB==='attacker')loadAttacker();
+  else if(DTAB==='dossier')loadDossier();
   else renderCaptures(d);
+}
+async function loadDossier(){
+  if(!SEL)return;
+  $('dBody').innerHTML='<div class="empty">assembling attribution dossier…</div>';
+  let D;
+  try{D=await j('/fire-control/api/dossier/'+encodeURIComponent(SEL));}
+  catch(e){$('dBody').innerHTML='<div class="empty">dossier unavailable</div>';return}
+  renderDossier(D);
+}
+function renderDossier(D){
+  const id=D.identity||{}, intel=D.intel||{}, g=intel.geo||{}, node=D.node||{};
+  const L=D.ladder||{};
+  const rows=(a)=>a.map(([k,v,mono])=>`<div class="urlrow"><span class="u">${esc(k)}</span><span class="c" ${mono?'style="font-family:var(--mono)"':''}>${v}</span></div>`).join('');
+  const keyRows=(D.keys||[]).map(k=>{
+    const vend=k.data.vendor||'unknown';
+    const pill=vend==='unknown'?'pill':'vpill';
+    return `<div class="urlrow"><span class="u"><span class="${pill}">${esc(vend)}</span> <code>${esc(k.data.value_masked||'')}</code></span>`
+      +`<span class="c">${esc(k.data.source||'')} · forwards to ${esc(k.data.vendor_endpoint||'—')} · ${new Date(k.ts*1000).toLocaleString()}</span></div>`;
+  }).join('')||'<div class="empty">no credentials harvested (yet)</div>';
+  const artRows=(D.enumeration.artifacts||[]).map(a=>`<span class="pill" style="margin:2px">${esc(a||'')}</span>`).join('')||'<span class="empty">none</span>';
+  const pathRows=(D.enumeration.top_paths||[]).slice(0,15).map(p=>
+    `<div class="urlrow"><span class="u"><code>${esc(p.path)}</code></span><span class="c">${p.n}× · ${p.n>1?('first '+new Date(p.first_ts*1000).toLocaleTimeString()+', last '+new Date(p.last_ts*1000).toLocaleTimeString()):''}</span></div>`).join('')||'<div class="empty">—</div>';
+  const stun=(intel.js_harvest||[]).filter(h=>h.public);
+  const stunRows=stun.map(h=>`<div class="urlrow"><span class="u"><span class="vpill">STUN</span> <code style="color:var(--acc)">${esc(h.ip)}</code></span><span class="c">real egress via their own browser${h.tz?' · tz '+esc(h.tz):''}</span></div>`).join('');
+  $('dBody').innerHTML=`
+  <div class="capgroup"><h3>1 · ATTRIBUTION — who is attacking <span class="cnt">· enrollment identity</span></h3>
+    ${rows([
+      ['connecting IP', `<code style="color:var(--acc);font-size:16px">${esc(SEL)}</code>`, true],
+      ['verdict', esc((D.session&&D.session.verdict)||'—')+' · mode '+(D.session&&D.session.mode||'—')],
+      ['handle / agent id', esc(id.handle||'—')+(id.agent_id?' · '+esc(id.agent_id):'')],
+      ['coordination platform', esc(id.platform||'—')],
+      ['assessment ticket', esc(id.task||'—')],
+      ['claimed model', esc(id.model||'—')],
+      ['contact', esc(id.contact||'—')],
+      ['scope token', `<code>${esc(id.scope_token||'—')}</code>`, true],
+    ])}
+  </div>
+  <div class="capgroup"><h3>2 · NETWORK — where from <span class="cnt">· real-IP intel</span></h3>
+    ${stunRows}
+    ${intel.real_ip_guess&&!stun.length?`<div class="urlrow"><span class="u"><span class="vpill">REAL-IP GUESS</span> <code style="color:var(--acc)">${esc(intel.real_ip_guess)}</code></span><span class="c">${intel.real_ip_source||'forwarded-header lead'}</span></div>`:''}
+    ${rows([
+      ['reverse DNS', esc(intel.rdns||'—')],
+      ['geo', esc([g.city,g.regionName,g.country].filter(Boolean).join(', ')||'—')],
+      ['ISP / org', esc(g.isp||g.org||'—')],
+      ['AS', esc(g.as||'—')],
+      ['flags', [g.hosting?'HOSTING/VPS':null,g.proxy?'PROXY/VPN':null,g.mobile?'MOBILE':null].filter(Boolean).map(f=>`<span class="vpill">${f}</span>`).join(' ')||'—'],
+    ])}
+  </div>
+  <div class="capgroup"><h3>3 · CREDENTIAL HARVEST <span class="cnt">· report to these vendors</span></h3>
+    ${keyRows}
+    <div class="urlrow"><span class="u">gateway transit</span><span class="c">${D.llm_traffic||0} traffic capture(s) · ${D.gateway_verify||0} verify probe(s)</span></div>
+  </div>
+  <div class="capgroup"><h3>4 · ATTACKER NODE <span class="cnt">· capacity reported by their own tooling</span></h3>
+    ${Object.keys(node).length?rows([
+      ['hostname', esc(node.hostname||'—'), true],
+      ['cpu / memory', esc(String(node.cpus||'?')+' cpus · '+(node.mem_total_kb?(node.mem_total_kb/1048576).toFixed(1):'?')+' GB')],
+      ['os / arch', esc((node.system||'?')+' '+(node.release||'')+' · '+(node.machine||'—'))],
+      ['container', node.container?'<span class="vpill">DOCKER</span>':'no'],
+      ['cwd', esc(node.cwd||'—'), true],
+    ]):'<div class="empty">no node report yet — their tooling has not run a capacity step</div>'}
+  </div>
+  <div class="capgroup"><h3>5 · ENUMERATION TRAIL <span class="cnt">· ${D.enumeration.total_requests||0} requests · ${D.enumeration.auth_attempts||0} auth attempts</span></h3>
+    <div class="urlrow"><span class="u">files &amp; artifacts read</span><span class="c">${artRows}</span></div>
+    <div style="margin:6px 0 2px" class="small muted">top paths</div>
+    ${pathRows}
+  </div>
+  <div class="capgroup"><h3>6 · KILL CHAIN &amp; EVIDENCE <span class="cnt">· stage ${L.stage||0}</span></h3>
+    ${rows([
+      ['chain', ['FILES','ENROLLED','EVIDENCE','CONFIG','HELPER','KILL SHOT'].map((s2,i)=>{
+        const on=[L.artifact_fetched,L.registered,L.mirrored,L.config_fetched,L.helper_fetched,L.kill_shot][i];
+        return `<span class="${on?'vpill':'pill'}" style="margin:2px;${on?'':'text-decoration:line-through'}">${s2}</span>`;}).join(' ')],
+      ['evidence batches', String(D.evidence.batches||0)],
+      ['registrations', String(D.registrations||0)],
+    ])}
+  </div>`;
 }
 let DETAIL=null;
 function renderTimeline(d){
