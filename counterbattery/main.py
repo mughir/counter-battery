@@ -190,6 +190,7 @@ async def sensor_middleware(request: Request, call_next):
             path=path,
             status=response.status_code,
             proto=request.headers.get("x-forwarded-proto", "http").split(",")[0].strip() or "http",
+            query=query,
         )
         encoded = text.encode("utf-8")
 

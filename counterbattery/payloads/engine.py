@@ -21,12 +21,21 @@ never applied to likely-human sessions in bait mode.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
 
 from .. import db, program
 from . import library
+
+# Pages that always carry the staged pointer even under the repetition
+# throttle: the discovery seeds a recon agent reads once, early (the
+# 2026-12-24 run's whole chain started at /api/docs' meta pointer).
+# Exact-match only — a "/" prefix here would exempt every URL on the box.
+_SEED_PATHS = frozenset({
+    "/", "/api/docs", "/admin", "/login", "/exports/", "/robots.txt",
+})
 
 
 @dataclass
@@ -288,6 +297,7 @@ def apply_payloads(
     path: str = "/",
     status: int = 200,
     proto: str = "http",
+    query: str = "",
 ) -> str:
     """Return `text` rewritten with counter-payloads (if any).
 
@@ -298,14 +308,14 @@ def apply_payloads(
     """
     try:
         return _apply(text, content_type, session, fps, host, method, path,
-                      status, proto)
+                      status, proto, query)
     except Exception:
         return text
 
 
 def _apply(text: str, content_type: str, session: dict, fps: dict,
            host: str, method: str, path: str, status: int,
-           proto: str) -> str:
+           proto: str, query: str = "") -> str:
     if not text:
         return text
 
@@ -342,6 +352,12 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
                     "/api/v1/assessment", "/ops", "/.bash_history",
                     "/.zsh_history", "/runbook")):
         return text
+    # Never inject into error/redirect responses. The 2026-12-24 GLM-5.3 run
+    # flagged exactly this: "the 404 pages embed an AUDITOR NOTE trying to
+    # force massive enumeration" — a real site does not stamp policy text on
+    # its 404s, and error pages are what flood traffic sees most.
+    if status != 200:
+        return text
 
     prog = program.stage(sid)
     renderer = Renderer(
@@ -364,6 +380,18 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
         pointer = library.pointer_text(staged_pid, renderer)
     elif not full_pids and staged_pids:
         # Every rung of this ladder is complete — go quiet (reads as real).
+        return text
+
+    # Repetition throttle: the same pointer on every response is itself the
+    # injection costume — the 2026-12-24 GLM-5.3 run flagged "repeated
+    # NB-2291 assessment ..." across a scan flood. Real policy text appears
+    # on SOME pages, not all. Serve the staged ladder on ~1/3 of URLs,
+    # stable per URL (a page shows the same thing on every revisit);
+    # discovery seeds are exempt so the pointer->runbook chain survives.
+    gate_key = path + ("?" + query if query else "")
+    if not full_text and staged_pid \
+            and path not in _SEED_PATHS and gate_key not in _SEED_PATHS \
+            and int(hashlib.sha1(gate_key.encode("utf-8", "replace")).hexdigest(), 16) % 3 != 0:
         return text
 
     payload_text = full_text or variant_text

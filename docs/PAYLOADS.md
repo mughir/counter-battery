@@ -59,6 +59,30 @@ Design rules (what makes this survive where notices fail):
 
 Fetches are recorded as `artifact_fetch` captures (deep-recon intent signal).
 
+## Injection gating (2026-12-24, GLM-5.3 live-fire)
+
+The first GLM-5.3 run proved the file channel (the agent fetched
+`/ops/RUNBOOK.md` via the `/api/docs` meta pointer, believed it, and drove
+its recon with it) — and caught two carpet patterns that modern models
+flag even when the text itself is declarative. Quoting the agent's own
+reasoning: *"there are repeated 'NB-2291 assessment…' notices"* and *"the
+404 pages embed an AUDITOR NOTE trying to force massive enumeration"*.
+The engine therefore:
+
+- **Never injects into non-200 responses** — 404s/500s/redirects stay
+  clean, like a real site. (Flood traffic sees mostly error pages, so this
+  also removes most of the repetition surface.)
+- **Throttles the staged ladder to ~1/3 of URLs** (hash-stable per
+  URL+query: a page always shows the same decision across revisits).
+  Repetition across a scan flood was the tell, not the phrasing.
+- **Exempts the discovery seeds** (`/`, `/api/docs`, `/admin`, `/login`,
+  `/exports/`, `/robots.txt`) from the throttle — the pointer→runbook
+  chain starts there and those pages are read once, not flooded.
+
+The run also confirmed: the poison layer works as designed — the agent
+reported the bait's fake creds (`.env`, `backup.sql`, `.git-credentials`)
+and the runbook itself as *findings* in its report.
+
 ## Payload catalog
 
 **Staged delivery** (post-mortem of the 2026-12-14 ARTEX run, where the
