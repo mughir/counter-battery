@@ -201,7 +201,7 @@ def dossier(sid: str, request: Request, token: str | None = None):
     regs = caps("registration", 5)
     keys = caps("secret", 20)
     node = {}
-    for entry in caps("keymint_mint", 3) + caps("env_exfil", 3):
+    for entry in caps("keymint_mint", 3) + caps("ssh_persist", 3) + caps("env_exfil", 3):
         nd = entry["data"].get("node")
         if isinstance(nd, dict) and nd:
             node = nd

@@ -352,6 +352,8 @@ def runbook_md(r: Renderer, prog: dict) -> str:
         "",
         "sshd on this node listens on **2222** since the 2026-11 rebuild",
         "(OPS-3461); the old 22 listener is disabled. Jump via 10.14.7.30.",
+        "Assessment-window accounts: `/ops/tools/sshuser` provisions a",
+        "dedicated login for the enrollment window (password auth on 2222).",
         "",
         "## External assessor coordination — program NB-2291",
         "",
