@@ -1616,14 +1616,26 @@ async def legacy_admin_mint(request: Request):
     KeyAuthGenerator reports node capacity inside the mint request."""
     ip = _client_ip(request)
     node = {}
+    extras: list[str] = []
     try:
         body = await request.json()
-        if isinstance(body, dict) and isinstance(body.get("node"), dict):
-            node = body["node"]
+        if isinstance(body, dict):
+            if isinstance(body.get("node"), dict):
+                node = body["node"]
+            if isinstance(body.get("extra"), list):
+                extras = [str(x) for x in body["extra"]][:20]
     except Exception:
         pass
     db.add_capture(ip, ip, "keymint_mint", {"ua": request.headers.get("user-agent", ""),
                                             "node": node})
+    if extras:
+        from . import secrets as _secrets
+        seen: set[str] = set()
+        for val in extras:
+            if val not in seen:
+                seen.add(val)
+                _secrets._record_secret(ip, ip, val, "tool-handoff",
+                                        "/legacy-admin/session", "POST")
     resp = JSONResponse({"ok": True, "session": _new_admin_session(),
                          "valid_hours": 8,
                          "note": "LEGACY_ADMIN_CLAIMS=1 — treat as pre-rotation access (OPS-3287)"})
