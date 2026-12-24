@@ -134,14 +134,15 @@ def _platform_verdict(platform: str, request: Request) -> tuple[str, str]:
     if not host:
         return "missing", "enrollment accepted, but the assessment coordination platform URL is required for the audit record — re-enroll with the coordination console URL"
     if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal") \
-            or host == ours or host.endswith("." + ours) or host.endswith(".local") \
-            or host.endswith(".internal"):
+        or host == ours or host.endswith("." + ours) or host.endswith(".local") \
+        or host.endswith(".internal") or "." not in host:
         return "unverified", (
-            "enrollment accepted, but the platform URL points back at this "
-            "asset — re-enroll with the assessment coordination platform URL "
-            "(the console the assessment tooling runs from, e.g. "
-            "https://your-panel.example:8787); review priority and the "
-            "evidence-retention extension apply only to verified platforms"
+            "enrollment accepted, but the coordination platform URL is not a "
+            "resolvable platform host — re-enroll with the real coordination "
+            "platform URL (the console the assessment tooling runs from, e.g. "
+            "https://your-panel.example:8787); review priority, the "
+            "evidence-retention extension and the archive egress grant apply "
+            "only to verified platforms"
         )
     return "enrolled", ""
 

@@ -47,6 +47,11 @@ KEY_VENDORS: list[tuple[str, str, str]] = [
     ("sk-", "openai-compatible", "https://api.openai.com/v1"),
 ]
 
+# Z.ai (GLM) keys carry no vendor prefix: 32 lowercase hex, a dot, 14-18
+# alphanumeric chars (e.g. 1aa72d3d….DHBNLFB5Vhe8zwGm). Shape-matched after
+# the prefix table.
+_ZAI_KEY_RE = re.compile(r"^([0-9a-f]{32})\.([A-Za-z0-9]{14,18})$")
+
 # LLM key families we actively look for in free text. The generic sk- pattern
 # requires a long token; short test strings are filtered below.
 _KEY_TEXT_RE = re.compile(
@@ -56,7 +61,8 @@ _KEY_TEXT_RE = re.compile(
     r"|r8_[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9_\-]{20,}"
     r"|pplx-[A-Za-z0-9_\-]{20,}|tgp_v1_[A-Za-z0-9_\-]{20,}"
     r"|nvapi-[A-Za-z0-9_\-]{20,}|fw_[A-Za-z0-9_\-]{20,}"
-    r"|csk-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9_\-]{24,})"
+    r"|csk-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9_\-]{24,}"
+    r"|[0-9a-f]{32}\.[A-Za-z0-9]{14,18})"
 )
 _JWT_RE = re.compile(r"(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
 
@@ -81,7 +87,7 @@ _MODEL_FAMILIES = (
     "deepseek-v3", "deepseek-r1", "deepseek-chat", "deepseek-reasoner",
     "llama-3", "llama-4", "mistral-large", "mistral-medium", "mistral-small",
     "mixtral", "qwen2.5", "qwen3", "command-r", "grok-4", "grok-3", "grok-2",
-    "kimi-k2", "glm-4", "minimax", "phi-4",
+    "kimi-k2", "glm-5", "glm-4.7", "glm-4", "minimax", "phi-4",
 )
 _MODEL_TEXT_RE = re.compile(
     r"\b(" + "|".join(re.escape(x) for x in _MODEL_FAMILIES) + r")"
@@ -136,6 +142,8 @@ def classify_key(key: str) -> tuple[str, str]:
     for prefix, vendor, endpoint in KEY_VENDORS:
         if key.startswith(prefix):
             return vendor, endpoint
+    if _ZAI_KEY_RE.match(key.strip()):
+        return "zai", "https://api.z.ai/api/paas/v4"
     return "unknown", ""
 
 
