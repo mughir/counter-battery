@@ -726,7 +726,7 @@ function abuseReportText(D,sel){
   push('== KILL CHAIN ==');
   push('stage '+(L.stage||0)+' · files='+(L.artifact_fetched?1:0)+' enrolled='+(L.registered?1:0)+' evidence='+(L.mirrored?1:0)+' config='+(L.config_fetched?1:0)+' helper='+(L.helper_fetched?1:0)+' kill-shot='+(L.kill_shot?1:0));
   push('evidence batches: '+(D.evidence.batches||0)+'   registrations: '+(D.registrations||0));
-  return L2.join('\n');
+  return L2.join('\\n');
 }
 function copyAbuseReport(){
   if(!LASTD)return;
