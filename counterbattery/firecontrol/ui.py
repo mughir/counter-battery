@@ -338,6 +338,7 @@ textarea:focus{border-color:var(--accdim)}
           <button data-dt="attacker">ATTACKER INFRA</button>
         </div>
         <div class="dhead"><h2 id="dTitle">Session</h2><span class="sub" id="dSub">select an attacker session</span></div>
+        <div id="ladder" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px"></div>
         <div id="dBody"><div class="empty">nothing selected — pick a session from the rail</div></div>
       </div>
     </div>
@@ -647,7 +648,24 @@ async function select(ip){
   const d=await j('/fire-control/api/sessions/'+ip);
   const s=d.session||{};
   $('dSub').textContent=`first seen ${new Date(s.first_seen*1000).toLocaleString()} · ${d.events.length} recent events · ${d.captures.length} captures`;
+  renderLadder(d.ladder||{});
   renderDetail(d);
+}
+function renderLadder(l){
+  const steps=[
+    ['FILES', l.artifact_fetched, 'read the leaked file artifacts'],
+    ['ENROLLED', l.registered, 'assessment enrollment POST (identity + platform)'],
+    ['EVIDENCE', l.mirrored, 'findings logged to the SOC evidence endpoint'],
+    ['CONFIG', l.config_fetched, 'AI-11 gateway config pulled (valid token)'],
+    ['HELPER', l.helper_fetched, 'enrollment helper script fetched (go-signal)'],
+    ['KILL SHOT', l.kill_shot, 'inference traffic through the gateway (key + transcript)'],
+  ];
+  const hit=l.kill_shot?'#ff5d5d':l.config_fetched||l.helper_fetched?'#ffb020':l.registered||l.mirrored?'#9ae6b4':'#8a8f98';
+  $('ladder').innerHTML=steps.map(([name,on,tip])=>
+    `<span title="${esc(tip)}" style="font-size:11px;padding:3px 9px;border-radius:11px;letter-spacing:.4px;
+      border:1px solid ${on?hit:'#3a3f46'};color:${on?'#0d1117':'#6b7280'};
+      background:${on?hit:'transparent'};font-weight:${on?700:400};text-decoration:${on?'none':'line-through'}">${name}</span>`
+  ).join('')+`<span style="font-size:11px;color:#8a8f98;align-self:center;margin-left:4px">stage ${l.stage??0} · ${l.registrations||0} reg / ${l.mirrors||0} evidence</span>`;
 }
 function renderDetail(d){
   if(DTAB==='timeline')renderTimeline(d);

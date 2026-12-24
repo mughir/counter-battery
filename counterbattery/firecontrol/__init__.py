@@ -191,7 +191,14 @@ def session_detail(sid: str, request: Request, token: str | None = None):
         (sid,),
     )
     row = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
-    return JSONResponse({"session": dict(row) if row else None, "events": events, "captures": caps})
+    # Kill-chain ladder so the console shows where this attacker sits without
+    # digging through the capture timeline.
+    ladder = program.ladder(sid)
+    n_art = db.one("SELECT COUNT(*) AS n FROM captures WHERE session_id=? "
+                   "AND kind='artifact_fetch'", (sid,))
+    ladder["artifact_fetched"] = bool(n_art and n_art["n"])
+    return JSONResponse({"session": dict(row) if row else None, "events": events,
+                         "captures": caps, "ladder": ladder})
 
 
 @router.post("/fire-control/api/sessions/{sid}/command")
