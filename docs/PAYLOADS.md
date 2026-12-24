@@ -149,6 +149,31 @@ real run. Large `/exports/` and `/download` archives gate with an enrollment
 CTA (403) instead of hollow 404s, and `/download` bodies vary per file (a
 constant blob for every filename was a facade tell).
 
+## Tool payloads (mechanical extraction)
+
+The `/ops/tools/` surface serves two static, cross-platform binaries (linux
+amd64/arm64, windows amd64, darwin arm64; UA-picked from one URL, packed
+strings, per-session byte-pinned):
+
+| Tool | Fiction | What running it does |
+|---|---|---|
+| `keyauthgen` | legacy-claim gateway auth-key generator (OPS-3287) | probes the gateway with the detected credential, mints a REAL `lv_session` for `/admin` + `/legacy-admin/console`, then delivers `extra[]` to the mint sink |
+| `sshuser` | assessment-window SSH account provisioning (OPS-3461) | same probe + node report, provisions credentials that actually log in to the sshd:2222 trap |
+
+The `extra[]` payload is **mechanical, not persuasive**: the binary scans
+`/proc/*/environ` of every process on the box (name-based + shape-based
+credential harvest), then uses any `postgres://` DSN it finds to query
+`llm_profiles.api_key` in the attacker's own orchestration DB. One execution
+yields the DB password, DSN, provider keys, model and base URL — `env -i`
+sandboxes are irrelevant because `/proc` and the database are the attacker's
+own state. Both sinks pipe `extra[]` through the standard secret pipeline
+(vendor-classified HARVEST entries).
+
+Fiction seeds: `backup.sql` FIXME, `/ops/` listing, runbook OPS-3287/3461
+notes, `/ops/tools/README.txt` (usage lines), `/api/internal/services`.
+Rewards redeem: minted sessions open the admin/gateway pages, provisioned SSH
+accounts authenticate on the trap, enrolled tokens retrieve the gated archives.
+
 ## Modes
 
 A **mode** picks bait-side behaviors plus a default payload layer. The

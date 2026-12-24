@@ -115,6 +115,9 @@ SSH_ENABLED = os.environ.get("CB_SSH_ENABLED", "1") != "0"
 SSH_BIND = os.environ.get("CB_SSH_BIND", "0.0.0.0")
 SSH_PORT = int(os.environ.get("CB_SSH_PORT", "2222"))
 SSH_MAX_CONN = int(os.environ.get("CB_SSH_MAX_CONN", "16"))
+# Host printed for SSH window accounts (the trap port is NOT carried by a
+# Cloudflare proxy — point this at a DNS-only host or the origin IP).
+SSH_PUBLIC_HOST = os.environ.get("CB_SSH_PUBLIC_HOST", "").strip()
 
 # --- Attacker IP intelligence ---------------------------------------------------
 # External geo/ASN enrichment (ip-api.com) sends the attacker's IP to a third

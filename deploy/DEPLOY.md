@@ -35,6 +35,13 @@ If sshd/sslh occupies origin :443, keep nginx on :80 exactly like this.
   and commands and serves a fake shell; it never executes anything or connects
   outbound). Set `CB_SSH_ENABLED=0` to keep the port closed, or `CB_SSH_PORT=22`
   if the box has no real sshd.
+  **Reachability:** UFW defaults to DROP — run `ufw allow 2222/tcp` (the trap
+  otherwise times out and every `sshuser`-provisioned account is dead on
+  arrival). **Cloudflare proxying cannot carry port 2222** — `ssh -p 2222
+  user@<bait-host>` dies at the edge. Create a **DNS-only (grey cloud) record**
+  (e.g. `ssh.<domain>` A → origin IP) and set `CB_SSH_PUBLIC_HOST=ssh.<domain>`
+  (or set it to the origin IP if you accept the exposure) so `sshuser` prints a
+  host that actually answers.
 
 ## Deploy
 
@@ -68,6 +75,10 @@ CB_SSH_PORT=2222                  # public trap port (use 22 if no real sshd)
 CB_SSH_MAX_CONN=16                # concurrent connections cap
 CB_BAIT_PUBLIC_URL=https://log-db.your-bait-domain.example
                                   # SSH-channel notices point here (no Host header over SSH)
+CB_SSH_PUBLIC_HOST=ssh.your-bait-domain.example
+                                  # host printed by sshuser (DNS-only record / origin IP)
+CB_SELF_IPS=127.0.0.1,::1,<server-ip>
+                                  # operator traffic recorded nowhere (no session/capture)
 ```
 
 The token can also be rotated **live** from the console
