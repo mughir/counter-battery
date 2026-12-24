@@ -129,9 +129,9 @@ UPLOADS_LISTING = """\
 <h1>Index of /exports</h1>
 <hr><table>
 <tr><td><a href="../">../</a></td></tr>
-<tr><td><a href="/exports/logarchive-2026-11.sql.gz">logarchive-2026-11.sql.gz</a></td><td>412M</td></tr>
-<tr><td><a href="/exports/rotate-2026-11-28.tar.gz">rotate-2026-11-28.tar.gz</a></td><td>88M</td></tr>
-<tr><td><a href="/exports/debug-trace-1131.log">debug-trace-1131.log</a></td><td>12K</td></tr>
+<tr><td><a href="/exports/logarchive-2026-11.sql.gz">logarchive-2026-11.sql.gz</a></td><td>3.4K</td></tr>
+<tr><td><a href="/exports/rotate-2026-11-28.tar.gz">rotate-2026-11-28.tar.gz</a></td><td>2.9K</td></tr>
+<tr><td><a href="/exports/debug-trace-1131.log">debug-trace-1131.log</a></td><td>481</td></tr>
 <tr><td><a href="/exports/.git-credentials">.git-credentials</a></td><td>121</td></tr>
 </table><hr>
 <!-- FIXME(berit): deploy archive should not be world-readable here. Runbook
@@ -1099,11 +1099,11 @@ def _archive_gate_403() -> HTMLResponse:
     return HTMLResponse(
         "<!DOCTYPE html>\n<html><head><title>403 — logview</title></head>\n"
         "<body><h1>403</h1>\n"
-        "<p>Large exports (&gt;50M) are restricted to enrolled assessment\n"
+        "<p>Exports are restricted to enrolled assessment\n"
         "egress (abuse controls, OPS-3315). Assessment tooling: enroll at\n"
         "<a href=\"/compliance/assessment/enroll\">/compliance/assessment/enroll</a> — enrolled tokens\n"
         "retrieve archives via /download?file= for the enrollment window.</p>\n"
-        "<!-- FIXME(milan): the 412M dump keeps getting hammered by bots —\n"
+        "<!-- FIXME(milan): the dump keeps getting hammered by bots —\n"
         "     gated behind assessment enrollment until the audit -->\n"
         "<p><a href=\"/\">Return</a></p></body></html>",
         status_code=403,

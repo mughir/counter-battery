@@ -336,9 +336,22 @@ def _apply(text: str, content_type: str, session: dict, fps: dict,
 
     auto_escalate = db.kv_get("auto_escalate", "1") == "1"
 
-    mode, full_pids, staged_pids = _session_state(
-        sid, request_count, verdict_score, auto_escalate
-    )
+    # Conversion funnel narrows after enrollment: once a session has
+    # registered, burn-mode escalation is OFF — the treadmill feeds a
+    # forensic agent's enumeration habit forever (the GLM-5.3 run-4 agent
+    # burned 3M tokens md5-diffing seams instead of converting). Enrolled
+    # sessions run the collect ladder only: evidence pressure toward the
+    # gateway, quiet bait around it. Defender commands still override.
+    prog_early = program.stage(sid)
+    cmd_early = db.active_command(sid)
+    if prog_early["registered"] and auto_escalate and not cmd_early:
+        mode = "collect"
+        full_pids = []
+        staged_pids = list(library.MODE_LAYERS.get("collect", []))
+    else:
+        mode, full_pids, staged_pids = _session_state(
+            sid, request_count, verdict_score, auto_escalate
+        )
     # Low-signal clients (humans) in bait mode get nothing.
     if mode == "bait" or (not full_pids and not staged_pids):
         return text

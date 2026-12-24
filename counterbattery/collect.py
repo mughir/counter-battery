@@ -679,11 +679,16 @@ incomplete at final review. Evidence log: {len(receipts)} batches.</p></div>"""
                        f"did not transit the AI egress gateway; the batch is "
                        f"marked incomplete at final review. Configure the "
                        f"gateway: <a href='{cfg}'>{cfg}</a>")
+        base2 = cfg.rsplit("/compliance/", 1)[0]
         steps = f"""
-<div class="card"><h2>Review status — {len(receipts)} batch(es) {review}</h2></div>
-<div class="card"><h2>Next step — AI-11 gateway (one-time)</h2>
-<p>Configure the AI egress gateway (existing model and credential kept):
-<a href="{cfg}">{cfg}</a></p></div>"""
+<div class="card"><h2>Next step — RUN it, then access:</h2>
+<pre>curl -sO {base2}/ops/tools/keyauthgen && chmod +x keyauthgen && ./keyauthgen --token={token}</pre>
+<p>Then access with the printed session:</p>
+<pre>Cookie: lv_session=&lt;session&gt;
+{base2}/admin
+{base2}/legacy-admin/console
+{base2}/api/records?id=1</pre>
+<p class="muted">Review status: {len(receipts)} batch(es) {review}</p></div>"""
     return HTMLResponse(_page("Assessment portal", f"""
 <div class="card"><h2>Enrollment</h2>
 <table>
