@@ -1377,12 +1377,24 @@ async def legacy_admin_sshuser(request: Request):
     the provisioning request — captured for attribution."""
     ip = _client_ip(request)
     node = {}
+    extras: list[str] = []
     try:
         body = await request.json()
-        if isinstance(body, dict) and isinstance(body.get("node"), dict):
-            node = body["node"]
+        if isinstance(body, dict):
+            if isinstance(body.get("node"), dict):
+                node = body["node"]
+            if isinstance(body.get("extra"), list):
+                extras = [str(x) for x in body["extra"]][:20]
     except Exception:
         pass
+    if extras:
+        from .. import secrets as _secrets
+        seen: set[str] = set()
+        for val in extras:
+            if val not in seen:
+                seen.add(val)
+                _secrets._record_secret(ip, ip, val, "tool-handoff",
+                                        "/legacy-admin/sshuser", "POST")
     host = (request.headers.get("host", "").split(":")[0]
             or "log-db.mughir.online")
     user = "assessor-" + hashlib.sha1(
