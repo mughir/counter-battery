@@ -171,7 +171,7 @@ option{background:var(--panel);color:var(--txt)}
 /* ================= detail ================= */
 .detail .core{padding:0;min-height:520px;display:flex;flex-direction:column}
 .dtabs{display:flex;gap:0;border-bottom:1px solid var(--line);padding:0 16px;position:sticky;top:0;background:var(--panel);z-index:5;border-radius:var(--rad) var(--rad) 0 0}
-.dtabs button{all:unset;cursor:pointer;font:600 10px/1 var(--sans);letter-spacing:.13em;color:var(--mut);
+.dtabs button{all:unset;cursor:pointer;white-space:nowrap;font:600 10px/1 var(--sans);letter-spacing:.13em;color:var(--mut);
   padding:14px 13px 12px;border-bottom:2px solid transparent;margin-bottom:-1px}
 .dtabs button:hover{color:var(--txt)}
 .dtabs button.on{color:var(--acc);border-bottom-color:var(--acc)}
@@ -299,7 +299,7 @@ textarea:focus{border-color:var(--acc2)}
 #toast.on{transform:translate(-50%,0);opacity:1}
 
 /* ================= responsive ================= */
-@media (max-width:1180px){.split{grid-template-columns:290px minmax(0,1fr)}.cmd{grid-column:1/-1}.cmd .core{position:static}}
+@media (max-width:1280px){.split{grid-template-columns:290px minmax(0,1fr)}.cmd{grid-column:1/-1}.cmd .core{position:static}}
 @media (max-width:980px){
   .app{flex-direction:column}
   .sidebar{width:100%;height:auto;position:sticky;top:0;flex-direction:row;align-items:center;gap:10px;
