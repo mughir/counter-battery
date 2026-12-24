@@ -87,6 +87,23 @@ CONSOLE_TOKEN = os.environ.get("CB_CONSOLE_TOKEN", "")  # empty = open on consol
 CONSOLE_ALLOW = os.environ.get("CB_CONSOLE_ALLOW", "")
 CB_CONSOLE_SAME_PORT = os.environ.get("CB_CONSOLE_SAME_PORT", "")  # lab compat only
 
+# --- Self exclusion ----------------------------------------------------------------
+# Traffic from these IPs is the operator's own (verification curls, tool E2Es
+# run on the honeypot box itself) — recorded nowhere: no session, no capture,
+# no intel. Without this, the honeypot honestly files its own server as an
+# attacker and the operator chases themselves in the DOSSIER.
+SELF_IPS = [s.strip() for s in os.environ.get(
+    "CB_SELF_IPS", "127.0.0.1,::1").split(",") if s.strip()]
+
+
+def is_self_ip(ip: str) -> bool:
+    if not ip:
+        return False
+    for entry in SELF_IPS:
+        if entry == ip or (entry.endswith(".") and ip.startswith(entry)):
+            return True
+    return False
+
 # --- SSH honeypot ----------------------------------------------------------------
 # A fake OpenSSH service next to the HTTP bait. Agents that read the planted
 # sshd logs / .env and try to log in land here instead of hitting a closed

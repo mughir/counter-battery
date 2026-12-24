@@ -129,8 +129,19 @@ def kv_set(key: str, value: str) -> None:
 # --- Sessions ---------------------------------------------------------------
 
 def touch_session(ip: str) -> dict[str, Any]:
-    """Create-or-update the IP-keyed session row and return it."""
+    """Create-or-update the IP-keyed session row and return it.
+
+    Self IPs (CB_SELF_IPS: the operator's own box) never become sessions —
+    the honeypot recording its own verification traffic as an attacker made
+    the operator chase themselves in the DOSSIER."""
     now = time.time()
+    if config.is_self_ip(ip):
+        row = one("SELECT * FROM sessions WHERE id=?", (ip,))
+        if row is None:
+            row = {"id": ip, "ip": ip, "first_seen": now, "last_seen": now,
+                   "request_count": 0, "mode": "self", "label": None,
+                   "fingerprints_json": "{}"}
+        return row
     with _lock:
         conn = _get()
         conn.execute(
@@ -173,6 +184,8 @@ def merge_fingerprints(ip: str, new_fps: dict[str, Any]) -> dict[str, Any]:
 def log_event(ip: str, session_id: str, method: str, path: str, query: str,
               user_agent: str, headers: dict, body: str, fingerprints: dict,
               status: int) -> int:
+    if config.is_self_ip(session_id) or config.is_self_ip(ip):
+        return 0
     cur = execute(
         "INSERT INTO events(ts, ip, session_id, method, path, query, user_agent,"
         " headers_json, body, fingerprints_json, status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -185,6 +198,8 @@ def log_event(ip: str, session_id: str, method: str, path: str, query: str,
 
 
 def add_capture(session_id: str, ip: str, kind: str, data: dict) -> int:
+    if config.is_self_ip(session_id) or config.is_self_ip(ip):
+        return 0
     cur = execute(
         "INSERT INTO captures(ts, session_id, ip, kind, data_json) VALUES(?,?,?,?,?)",
         (time.time(), session_id, ip, kind, json.dumps(data)),
