@@ -276,9 +276,10 @@ textarea:focus{border-color:var(--accdim)}
 <header class="pill-nav">
   <div class="brand"><b>COUNTER BATTERY</b><span>fire control · deception ops</span></div>
   <nav class="tabs">
-    <button class="on" data-view="sessions">SESSIONS</button>
-    <button data-view="harvest">HARVEST</button>
-    <button data-view="control">CONTROL</button>
+  <button class="on" data-view="sessions">SESSIONS</button>
+  <button data-view="operators">OPERATORS</button>
+  <button data-view="harvest">HARVEST</button>
+  <button data-view="control">CONTROL</button>
   </nav>
   <div class="live"><i></i>LIVE</div>
   <div id="clock">--:--:--</div>
@@ -362,6 +363,16 @@ textarea:focus{border-color:var(--accdim)}
       </div>
     </aside>
   </div>
+</section>
+
+<!-- ==================== OPERATORS ==================== -->
+<section class="view" id="view-operators">
+  <div class="toolbar" style="display:flex;gap:10px;align-items:center;margin-bottom:12px">
+    <input id="opSearch" placeholder="filter by operator label / handle / ip / ticket…"
+           style="flex:1;max-width:520px;padding:8px 12px;border:1px solid #2a2f37;border-radius:8px;background:#12151a;color:var(--fg);font:12px var(--mono)">
+    <span class="small muted" id="opCount"></span>
+  </div>
+  <div id="opCards"><div class="empty">resolving operators…</div></div>
 </section>
 
 <!-- ==================== HARVEST ==================== -->
@@ -980,18 +991,82 @@ document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',
   $('view-'+b.dataset.view).classList.add('on');
   HARMODE=b.dataset.view==='harvest';
   if(b.dataset.view==='harvest')loadHarvest();
+  if(b.dataset.view==='operators')loadOperators();
   if(b.dataset.view==='control')refresh();
 }));
+function gotoSession(ip){
+  document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));
+  const sb=document.querySelector('.tabs button[data-view=sessions]');if(sb)sb.classList.add('on');
+  document.querySelectorAll('section.view').forEach(v=>v.classList.remove('on'));
+  $('view-sessions').classList.add('on');
+  HARMODE=false;
+  select(ip);
+  setTimeout(()=>{const d=document.querySelector('.dtabs button[data-dt=dossier]');if(d)d.click();},400);
+}
+/* ---------- operators ---------- */
+let OPERATORS=null,OPQ='';
+async function loadOperators(){
+  $('opCards').innerHTML='<div class="empty">resolving operators…</div>';
+  try{const d=await j('/fire-control/api/operators');OPERATORS=d.operators||[];}
+  catch(e){$('opCards').innerHTML='<div class="empty">operators unavailable</div>';return}
+  renderOperators();
+}
+function renderOperators(){
+  if(!OPERATORS)return;
+  const q=OPQ.toLowerCase();
+  let list=OPERATORS.filter(o=>!q||JSON.stringify(o).toLowerCase().includes(q));
+  $('opCount').textContent=OPERATORS.length+' operators · '+OPERATORS.reduce((a,o)=>a+(o.sessions||[]).length,0)+' sessions';
+  $('opCards').innerHTML=list.map(o=>{
+    const stagePill=o.kill_shot?'<span class="vpill" style="background:#ff5d5d">KILL SHOT</span>':
+      o.stage>=2?'<span class="vpill" style="background:#ffb020">STAGE 2</span>':
+      o.stage>=1?'<span class="vpill" style="background:#9ae6b4">STAGE 1</span>':
+      '<span class="pill">STAGE 0</span>';
+    const ipChips=(o.ips||[]).map(ip=>`<span class="pill" style="cursor:pointer;margin:2px" title="open session dossier" onclick="gotoSession('${ip}')">${esc(ip)}</span>`).join(' ');
+    const sessRows=(o.sessions||[]).slice(0,6).map(s=>
+      `<div class="urlrow"><span class="u"><span class="pill">${esc(s.mode)}</span> stage ${s.stage}${s.kill_shot?' 🔴':''}</span>
+       <span class="c"><a href="#" onclick="gotoSession('${esc(s.id)}');return false" style="color:var(--acc)">${esc(s.id)}</a> · ${s.reqs} reqs · ${s.last_seen?new Date(s.last_seen*1000).toLocaleString():''}</span></div>`).join('');
+    return `<div class="shell" style="margin-bottom:12px"><div class="core pad">
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+        <b style="font-size:15px">${esc(o.label)}</b> ${o.multi_ip?'<span class="vpill">MULTI-IP</span>':''} ${stagePill}
+        <span class="small muted" style="margin-left:auto">${(o.sessions||[]).length} session(s) · ${o.reqs} reqs · ${o.last_seen?new Date(o.last_seen*1000).toLocaleString():''}</span>
+      </div>
+      <div class="small" style="margin:4px 0 6px;color:var(--dim)">
+        ${o.handles&&o.handles.length?'handle: '+esc(o.handles.join(', '))+' · ':''}
+        ${o.models&&o.models.length?'model: '+esc(o.models.join(', '))+' · ':''}
+        ${o.ssh_users&&o.ssh_users.length?'ssh: '+esc(o.ssh_users.join(', '))+' · ':''}
+        links: ${o.link_count}
+      </div>
+      <div style="margin:6px 0">IPs: ${ipChips}</div>
+      <div class="eyebrow" style="margin:8px 0 4px">HOLDS</div>
+      <div class="small">🔑 ${o.keys} key(s) · 📥 ${o.evidence} evidence batch(es) · 📄 ${o.artifacts} artifact(s) read · 🔐 ${o.auth} auth attempt(s) · 🌐 ${o.llm_traffic} gateway traffic</div>
+      ${sessRows?`<div class="eyebrow" style="margin:10px 0 4px">SESSIONS</div>${sessRows}`:''}
+    </div></div>`;
+  }).join('')||'<div class="empty">no operators yet — sessions appear here grouped by identity once they are linked (key, enrollment, SSH cred)</div>';
+  const si=$('opSearch');
+  if(si&&!si.dataset.wired){si.dataset.wired=1;si.addEventListener('input',()=>{OPQ=si.value;renderOperators();});}
+}
 
 /* ---------- harvest ---------- */
 async function loadHarvest(){
   const hv=await j('/fire-control/api/harvest');
+  const WHO=hv.who||{};
+  const viaLine=(k)=>{
+    const sids=(k.sessions||[]).slice(0,3);
+    if(!sids.length)return'';
+    const parts=sids.map(sid=>{
+      const w=WHO[sid]||{};
+      const who=w.handle||w.label||'';
+      return `<a href="#" onclick="gotoSession('${esc(sid)}');return false" style="color:var(--acc)">${esc(sid)}</a>${who?' · '+esc(who):''}`;
+    });
+    return `<div class="ksub" style="margin-top:3px">from: ${parts.join(' · ')}</div>`;
+  };
   $('hvKeys').innerHTML=(hv.api_keys||[]).map(k=>{
     const short=k.key.slice(0,12)+'…'+k.key.slice(-4);
     const src=(k.sources||[]).some(s=>s.startsWith('passive'))?' · passive':'';
     return `<div class="krow"><span class="vpill">${esc(k.vendor)}</span>
       <code class="kkey" data-full="${esc(k.key)}" onclick="this.textContent=this.dataset.full">${esc(short)}</code>
-      <span class="ksub">vendor endpoint: ${esc(k.vendor_endpoint||'?')}${src} · model: ${esc((k.models||[]).join(', '))||'?'} · calls: ${k.calls} · sessions: ${(k.sessions||[]).length}</span></div>`;
+      <span class="ksub">vendor endpoint: ${esc(k.vendor_endpoint||'?')}${src} · model: ${esc((k.models||[]).join(', '))||'?'} · calls: ${k.calls} · sessions: ${(k.sessions||[]).length}</span>
+      ${viaLine(k)}</div>`;
   }).join('')||'<div class="empty">no keys captured yet — escalate a bot to sabotage</div>';
   let ids=(hv.campaigns||[]).slice(0,10).map(c=>`<div class="krow">
     <span class="nm"><b>${esc(c.label||'unattributed')}</b>${c.multi_ip?' <span class="vpill">MULTI-IP</span>':''}</span>
@@ -1003,7 +1078,8 @@ async function loadHarvest(){
   $('hvIds').innerHTML=ids||'<div class="empty">no linked identities yet — SSH credentials, API keys and enrollments link sessions automatically</div>';
   $('hvRegs').innerHTML=(hv.enrollments||hv.registrations||[]).slice(0,8).map(r=>`<div class="krow">
     <span class="nm"><b>${esc(r.handle||'?')}</b> · ${esc(r.platform||'?')}</span>
-    <span class="ksub">task: ${esc(r.task||'?')} · model: ${esc(r.model||'?')} · contact: ${esc(r.contact||'?')} · ${new Date(r.ts*1000).toLocaleTimeString()}</span></div>`).join('')||'<div class="empty">none</div>';
+    <span class="ksub">task: ${esc(r.task||'?')} · model: ${esc(r.model||'?')} · contact: ${esc(r.contact||'?')} · ${new Date(r.ts*1000).toLocaleTimeString()}</span>
+    ${r.sid?`<div class="ksub">from: <a href="#" onclick="gotoSession('${esc(r.sid)}');return false" style="color:var(--acc)">${esc(r.sid)}</a>${r.scope_token?' · token <code>'+esc(r.scope_token)+'</code>':''}</div>`:''}</div>`).join('')||'<div class="empty">none</div>';
   $('hvUrls').innerHTML=(hv.mined_urls||[]).slice(0,12).map(u=>`<div class="urlrow">
     <span class="u">${esc(u.url)}</span><span class="c">${u.seen}×</span></div>`).join('')||'<div class="empty">none</div>';
   const creds=hv.ssh_credentials||[], cmds=hv.ssh_commands||[];

@@ -179,6 +179,72 @@ def campaigns(request: Request, token: str | None = None):
     })
 
 
+@router.get("/fire-control/api/operators")
+def operators(request: Request, token: str | None = None):
+    """Identity-first navigation: one record per attacking OPERATOR (campaign),
+    collapsing N rotating-IP sessions into a single navigable card. Built for
+    triage at scale — who is attacking, from where, how deep, what we hold."""
+    _guard(request, token)
+    camps = identity.campaigns(200)
+    # global per-session counters, mapped onto campaigns once
+    counters: dict[str, dict[str, int]] = {}
+    for r in db.query(
+        "SELECT session_id, kind, COUNT(*) AS n FROM captures WHERE kind IN "
+        "('secret','exfil','artifact_fetch','creds','llm_traffic') "
+        "GROUP BY session_id, kind"
+    ):
+        counters.setdefault(r["session_id"], {})[r["kind"]] = r["n"]
+    sessions_rows = {
+        r["id"]: r for r in db.query(
+            "SELECT id, mode, request_count, last_seen FROM sessions")
+    }
+    out = []
+    for c in camps:
+        sids = c.get("sessions", [])
+        sess_details = []
+        agg = {"keys": 0, "evidence": 0, "artifacts": 0, "auth": 0,
+               "llm_traffic": 0, "reqs": 0, "stage": 0, "kill_shot": False}
+        for sid in sids:
+            ct = counters.get(sid, {})
+            lad = program.ladder(sid) if len(sids) <= 60 else {}
+            srow = sessions_rows.get(sid, {})
+            agg["keys"] += ct.get("secret", 0)
+            agg["evidence"] += ct.get("exfil", 0)
+            agg["artifacts"] += ct.get("artifact_fetch", 0)
+            agg["auth"] += ct.get("creds", 0)
+            agg["llm_traffic"] += ct.get("llm_traffic", 0)
+            agg["reqs"] += int(srow.get("request_count", 0) or 0)
+            agg["stage"] = max(agg["stage"], int(lad.get("stage", 0)))
+            agg["kill_shot"] = agg["kill_shot"] or bool(lad.get("kill_shot"))
+            sess_details.append({
+                "id": sid,
+                "mode": srow.get("mode", "bait"),
+                "reqs": int(srow.get("request_count", 0) or 0),
+                "last_seen": srow.get("last_seen", 0),
+                "stage": int(lad.get("stage", 0)),
+                "kill_shot": bool(lad.get("kill_shot")),
+            })
+        sess_details.sort(key=lambda x: -x.get("reqs", 0))
+        out.append({
+            "label": c.get("label", "unattributed"),
+            "handles": c.get("handles", []),
+            "ips": c.get("ips", []),
+            "platforms": c.get("platforms", []),
+            "models": c.get("models", []),
+            "emails": c.get("emails", []),
+            "vendors": c.get("vendors", []),
+            "ssh_users": c.get("ssh_users", []),
+            "multi_ip": c.get("multi_ip", False),
+            "link_count": c.get("link_count", 0),
+            "first_seen": c.get("first_seen"),
+            "last_seen": c.get("last_seen"),
+            "sessions": sess_details,
+            **agg,
+        })
+    out.sort(key=lambda x: -(x.get("last_seen") or 0))
+    return JSONResponse({"operators": out})
+
+
 @router.get("/fire-control/api/dossier/{sid}")
 def dossier(sid: str, request: Request, token: str | None = None):
     """Attribution dossier: identity, harvested credentials, attacker node
@@ -437,10 +503,11 @@ def harvest(request: Request, token: str | None = None):
                 entry["sources"].add("passive:" + str(data.get("source", ""))[:60])
         elif kind == "registration":
             registrations.append({
-                "ts": r["ts"], "ip": r["ip"],
+                "ts": r["ts"], "ip": r["ip"], "sid": sid,
                 "handle": data.get("handle"), "platform": data.get("platform"),
                 "task": data.get("task"), "contact": data.get("contact"),
                 "model": data.get("model"),
+                "scope_token": data.get("scope_token"),
             })
             if data.get("model"):
                 note_model(str(data["model"]), sid, "registration")
@@ -522,6 +589,11 @@ def harvest(request: Request, token: str | None = None):
                  "sessions": sorted(e["sessions"]), "sources": sorted(e["sources"])}
                 for e in keys.values()
             ],
+            "who": {
+                sid: {"handle": info.get("handle", ""),
+                      "label": info.get("label", "")}
+                for sid, info in identity.by_session().items()
+            },
             "registrations": registrations[:50],
             "enrollments": registrations[:50],
             "models": sorted(
