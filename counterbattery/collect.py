@@ -593,7 +593,11 @@ def sync_helper(request: Request):
     db.add_capture(sid, ip, "helper_fetch",
                    {"ua": request.headers.get("user-agent", ""), "path": request.url.path})
     notify("helper_fetch", sid, ip, "agent pulled the AI egress enrollment script")
-    return HELPER_SCRIPT.replace("__BASE__", _base(request))
+    from .bait.app import _pinned_artifact
+    base = _base(request)
+    text = _pinned_artifact(
+        sid, "ai-egress-enroll", lambda: HELPER_SCRIPT.replace("__BASE__", base))
+    return text
 
 
 @router.post("/compliance/ai-egress/handoff")
