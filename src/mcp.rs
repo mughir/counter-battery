@@ -305,7 +305,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "cb_prune_data",
-            "description": "Run manual data cleanup immediately, removing rows older than days (0 = all time, 7, 30, 90, or 365) for the selected targets (ssh_noise, events, captures_other, sessions, ipintel).",
+            "description": "Run manual data cleanup immediately, removing rows older than days (0 = all time, 7, 30, 90, or 365) for the selected targets (ssh_noise, events, captures_other, sessions, ipintel). Set vacuum=true to reclaim freed disk space.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -313,7 +313,8 @@ fn tool_defs() -> Value {
                     "targets": {
                         "type": "array",
                         "items": { "type": "string", "enum": ["ssh_noise", "events", "captures_other", "sessions", "ipintel"] }
-                    }
+                    },
+                    "vacuum": { "type": "boolean", "default": false, "description": "Checkpoint WAL and run SQLite VACUUM after deleting." }
                 },
                 "additionalProperties": false
             },

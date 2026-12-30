@@ -26,7 +26,7 @@ use std::time::Duration;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -130,42 +130,11 @@ fn format_sock(host: &str, port: u16) -> String {
     }
 }
 
-/// Plain-http GET over raw TCP (HTTP/1.0, connection close). No TLS: used only
-/// for ip-api.com, Docker and fingerprint grabs, all of which speak http.
+/// Plain-http GET over raw TCP (HTTP/1.0, connection close). Delegates to
+/// `util::http_get_raw` so CRLF guards, IPv6 brackets, and size bounds live in
+/// one place.
 async fn http_get(host: &str, port: u16, path: &str, dur: Duration) -> Option<HttpResp> {
-    if crate::util::has_crlf(host) || crate::util::has_crlf(path) {
-        return None;
-    }
-    let addr = format_sock(host, port);
-    let path = path.to_string();
-    let host_hdr = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let fut = async move {
-        let mut s = TcpStream::connect(&addr).await.ok()?;
-        let req = format!(
-            "GET {path} HTTP/1.0\r\nHost: {host_hdr}\r\nUser-Agent: cb-intel/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-        );
-        s.write_all(req.as_bytes()).await.ok()?;
-        let mut buf: Vec<u8> = Vec::new();
-        let mut tmp = [0u8; 2048];
-        loop {
-            match s.read(&mut tmp).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    buf.extend_from_slice(&tmp[..n]);
-                    if buf.len() > 16384 {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        Some(buf)
-    };
-    let buf = timeout(dur, fut).await.ok()??;
+    let buf = crate::util::http_get_raw(host, port, path, "cb-intel/1.0", 16384, dur).await?;
     parse_http(&buf)
 }
 

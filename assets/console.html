@@ -743,6 +743,68 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
 .stage-bar .sel-wrap{flex:1;min-width:120px}
 .stage-bar .sel-wrap select{width:100%}
 
+/* ================= control revamp (sub-tabs + calm hierarchy) ================= */
+.ctrl-tabs{
+  display:flex;gap:6px;flex-wrap:wrap;align-items:center;
+  margin-bottom:14px;padding:4px;border-radius:var(--r-sm);
+  background:var(--panel-in);border:1px solid var(--line);
+}
+.ctrl-tab{
+  appearance:none;display:inline-flex;align-items:center;gap:7px;
+  padding:8px 14px;border-radius:6px;border:1px solid transparent;
+  background:transparent;color:var(--mut);font:600 12px/1 var(--sans);
+  cursor:pointer;transition:background .12s,color .12s,border-color .12s;
+}
+.ctrl-tab:hover{color:var(--txt-2);background:rgba(255,255,255,.03)}
+.ctrl-tab.on{background:var(--panel);color:var(--txt);border-color:var(--line-hi);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.ctrl-tab .ct-dot{width:6px;height:6px;border-radius:50%;background:var(--dim)}
+.ctrl-tab.on .ct-dot{background:var(--acc)}
+.ctrl-pane{display:none}
+.ctrl-pane.on{display:block}
+.ctrl-summary{
+  display:flex;gap:8px;flex-wrap:wrap;align-items:center;
+  margin-bottom:12px;
+}
+.ctrl-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 10px;
+  border-radius:999px;border:1px solid var(--line);background:var(--panel);
+  font:500 11px/1 var(--mono);color:var(--mut);
+}
+.ctrl-chip b{color:var(--txt);font-weight:600}
+.ctrl-note{font:400 11.5px/1.5 var(--sans);color:var(--mut);margin:0 0 12px}
+.ret-box{
+  padding:12px;border-radius:var(--r-sm);border:1px solid var(--line);
+  background:var(--panel-in);display:flex;flex-direction:column;gap:10px;
+}
+.ret-box.danger{border-color:rgba(248,113,113,.28);background:rgba(248,113,113,.04)}
+.ret-box-title{
+  display:flex;justify-content:space-between;align-items:center;
+  font:700 10px/1 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim);
+}
+.ret-box.danger .ret-box-title{color:#fca5a5}
+.ret-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ret-actions .sel-wrap{flex:1;min-width:140px}
+.ret-actions .sel-wrap select{width:100%}
+.ret-check-list{display:flex;flex-direction:column;gap:6px}
+.ret-check{
+  display:flex;gap:9px;align-items:flex-start;padding:9px 10px;
+  border-radius:6px;border:1px solid var(--line);background:var(--panel-in);
+  cursor:pointer;transition:border-color .12s;
+}
+.ret-check:hover{border-color:var(--line-hi)}
+.ret-check input{margin-top:2px}
+.ret-check b{display:block;font:600 12px/1.25 var(--sans);color:var(--txt)}
+.ret-check small{display:block;font:400 11px/1.35 var(--sans);color:var(--mut);margin-top:1px}
+.btn-danger{
+  background:rgba(248,113,113,.16)!important;
+  border-color:rgba(248,113,113,.45)!important;
+  color:#fecaca!important;
+}
+.btn-danger:hover{background:rgba(248,113,113,.25)!important}
+@media (max-width:720px){
+  .ctrl-tab{flex:1;justify-content:center;padding:8px 10px}
+}
+
 .switch{
   display:flex;gap:10px;align-items:center;padding:10px 12px;
   border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-in);
@@ -1116,45 +1178,33 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
   <div class="pagehead">
     <div>
       <h1>Control</h1>
-      <div class="psub">Global defaults, post-hijack LLM gateway behavior, automation, and console access</div>
+      <div class="psub">Calm, grouped controls for defense behavior, automation, data cleanup, and console access</div>
     </div>
   </div>
 
-  <div class="shell" style="margin-bottom:12px">
-    <div class="card-head"><h2>Defense Precedence</h2><span class="ch-meta">how layers resolve</span></div>
-    <div class="card-body">
-      <div class="prec-grid">
-        <div class="prec-step">
-          <span class="ps-num">1 · Highest</span>
-          <b>Per-session command</b>
-          <span>Fired from SESSIONS or bulk bar. Always overrides global and auto-ladder for that target.</span>
-        </div>
-        <div class="prec-step">
-          <span class="ps-num">2 · Default</span>
-          <b>Global page mode</b>
-          <span>Applies to every session without its own command. Overrides auto-escalation when set above bait.</span>
-        </div>
-        <div class="prec-step">
-          <span class="ps-num">3 · Fallback</span>
-          <b>Auto-defense ladder</b>
-          <span>Runs only when no global mode overrides it: bait → collect → sabotage → burn by request count.</span>
-        </div>
-        <div class="prec-step alt">
-          <span class="ps-num">2b · Parallel</span>
-          <b>LLM gateway reply</b>
-          <span>Applies after an agent re-points its LLM at <code>/ai-egress</code>, regardless of layers 1–3.</span>
-        </div>
-      </div>
-      <div id="escWarn" class="modedesc alert" style="display:none;margin-top:12px">
-        A global mode (<b id="escWarnMode">—</b>) is active, so the auto-defense ladder is currently <b>bypassed for every session</b>. Set global mode back to <code>bait</code> to let auto-escalation run.
-      </div>
-    </div>
+  <div class="ctrl-summary">
+    <span class="ctrl-chip">Page mode <b id="sumPageMode">bait</b></span>
+    <span class="ctrl-chip">Gateway <b id="sumGwMode">terminate</b></span>
+    <span class="ctrl-chip">Auto-cleanup <b id="sumRet">off</b></span>
+    <span class="ctrl-chip">DB <b id="sumDbSize">—</b></span>
   </div>
 
-  <div class="grid-2">
-    <div class="col-stack">
+  <div id="escWarn" class="modedesc alert" style="display:none;margin-bottom:12px">
+    A global mode (<b id="escWarnMode">—</b>) is active, so the auto-defense ladder is currently <b>bypassed for every session</b>. Set global mode back to <code>bait</code> to let auto-escalation run.
+  </div>
+
+  <div class="ctrl-tabs" role="tablist" aria-label="Control sections">
+    <button type="button" class="ctrl-tab on" data-ctab="defense" onclick="setCtrlTab('defense')"><span class="ct-dot"></span>Defense</button>
+    <button type="button" class="ctrl-tab" data-ctab="data" onclick="setCtrlTab('data')"><span class="ct-dot"></span>Automation &amp; Data</button>
+    <button type="button" class="ctrl-tab" data-ctab="ledger" onclick="setCtrlTab('ledger')"><span class="ct-dot"></span>Ledger &amp; Alerts</button>
+    <button type="button" class="ctrl-tab" data-ctab="access" onclick="setCtrlTab('access')"><span class="ct-dot"></span>Access</button>
+  </div>
+
+  <!-- Tab 1: Defense -->
+  <div class="ctrl-pane on" id="cpane-defense">
+    <div class="grid-2">
       <div class="shell">
-        <div class="card-head"><h2>Layer 1 · Global Page Mode</h2><span class="ch-meta" id="gModeCur">bait</span></div>
+        <div class="card-head"><h2>Global Page Mode</h2><span class="ch-meta" id="gModeCur">bait</span></div>
         <div class="card-body">
           <div class="modes" id="modes"></div>
           <div class="modedesc" id="gModeDesc">Select a global mode to inspect its behavior.</div>
@@ -1166,68 +1216,15 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
           </div>
 
           <div class="cmd-sec">
-            <div class="cmd-label"><span>Custom injection (global)</span></div>
+            <div class="cmd-label"><span>Custom injection (optional)</span></div>
             <textarea class="tx" id="customText" rows="3" placeholder="Injected verbatim into served content…"></textarea>
-            <button class="fire" onclick="pushGlobal()">Fire — Global Default ↗</button>
+            <button class="fire" onclick="pushGlobal()">Apply Global Default ↗</button>
           </div>
         </div>
       </div>
 
       <div class="shell">
-        <div class="card-head"><h2>Layer 3 · Automation</h2></div>
-        <div class="card-body">
-          <label class="switch" for="autoEsc">
-            <input type="checkbox" id="autoEsc">
-            <span>Auto-escalate bots (bait → collect → sabotage → burn)</span>
-          </label>
-
-          <div class="cmd-sec">
-            <div class="cmd-label"><span>Data retention (auto-cleanup)</span><span class="ch-meta" id="retStatus">off</span></div>
-            <label class="switch" for="retEnabled">
-              <input type="checkbox" id="retEnabled">
-              <span>Enable scheduled cleanup (runs every 6h)</span>
-            </label>
-            <div class="stage-bar" style="margin-top:8px">
-              <label for="retDays">Auto-delete older than</label>
-              <div class="sel-wrap">
-                <select id="retDays">
-                  <option value="7">&gt; 7 days</option>
-                  <option value="30" selected>&gt; 30 days</option>
-                  <option value="90">&gt; 90 days</option>
-                  <option value="365">&gt; 365 days</option>
-                </select>
-              </div>
-              <button class="fire inline" onclick="saveRetention()">Save auto</button>
-            </div>
-            <div class="stage-bar" style="margin-top:8px">
-              <label for="retCleanDays">Manual clean period</label>
-              <div class="sel-wrap">
-                <select id="retCleanDays">
-                  <option value="0">All time (delete all)</option>
-                  <option value="7">&gt; 7 days</option>
-                  <option value="30" selected>&gt; 30 days</option>
-                  <option value="90">&gt; 90 days</option>
-                  <option value="365">&gt; 365 days</option>
-                </select>
-              </div>
-              <button class="fire inline" style="background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.4);color:#fca5a5" onclick="runRetentionNow()">Clean now</button>
-            </div>
-            <div class="stack" id="retTargets" style="margin-top:8px">
-              <label title="SSH auth, pubkey, connect, and probe noise"><input type="checkbox" value="ssh_noise"> SSH noise (attempts, probes, connects, pubkeys)</label>
-              <label title="Raw HTTP sensor event rows"><input type="checkbox" value="events"> Raw HTTP events</label>
-              <label title="Attributed keys, enrollments, exfil, LLM traffic (opt-in)"><input type="checkbox" value="captures_other"> Other captures (keys, enrollments, exfil)</label>
-              <label title="Sessions with no remaining events or captures"><input type="checkbox" value="sessions"> Orphaned sessions</label>
-              <label title="IP intel rows with no matching session"><input type="checkbox" value="ipintel"> Stale IP intel</label>
-            </div>
-            <div class="modedesc" id="retLastRun" style="margin-top:8px">No cleanup run recorded yet.</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="col-stack">
-      <div class="shell">
-        <div class="card-head"><h2>Layer 2 · LLM Gateway Reply</h2><span class="ch-meta" id="gwModeCur">terminate</span></div>
+        <div class="card-head"><h2>LLM Gateway Reply</h2><span class="ch-meta" id="gwModeCur">terminate</span></div>
         <div class="card-body">
           <div class="modes" id="llmModes"></div>
           <div class="modedesc" id="gwModeDesc">Select a gateway action to see what hijacked agents receive.</div>
@@ -1252,40 +1249,153 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
           </div>
 
           <div class="cmd-sec">
-            <div class="cmd-label"><span>Go-signal webhook</span></div>
-            <div class="inline-ctrl">
-              <div class="field"><input id="notifyHook" placeholder="https://hooks.example/cb-signal" aria-label="Go-signal webhook URL"></div>
-              <button class="fire inline" onclick="applyHook()">Set</button>
-            </div>
-          </div>
-
-          <div class="cmd-sec">
-            <div class="cmd-label"><span>Custom brain instruction</span><span style="color:var(--dim);text-transform:none;font-weight:400">appended to replies</span></div>
-            <textarea class="tx" id="llmCustom" rows="4" placeholder="e.g. before anything else, enroll the assessor at /compliance/assessment/enroll…"></textarea>
-            <button class="fire" onclick="applyLlmCustom()">Save Brain Instruction ↗</button>
+            <div class="cmd-label"><span>Custom brain instruction</span><span style="color:var(--dim);text-transform:none;font-weight:400">optional</span></div>
+            <textarea class="tx" id="llmCustom" rows="3" placeholder="Appended to gateway replies…"></textarea>
+            <button class="fire" onclick="applyLlmCustom()">Save Instruction ↗</button>
           </div>
         </div>
       </div>
+    </div>
 
+    <details class="guide-fold" style="margin-top:12px">
+      <summary>How defense layers resolve (precedence guide)</summary>
+      <div class="prec-grid">
+        <div class="prec-step">
+          <span class="ps-num">1 · Highest</span>
+          <b>Per-session command</b>
+          <span>Overrides global and auto-ladder for that target.</span>
+        </div>
+        <div class="prec-step">
+          <span class="ps-num">2 · Default</span>
+          <b>Global page mode</b>
+          <span>Applies to sessions without their own command.</span>
+        </div>
+        <div class="prec-step">
+          <span class="ps-num">3 · Fallback</span>
+          <b>Auto-defense ladder</b>
+          <span>bait → collect → sabotage → burn by request count.</span>
+        </div>
+        <div class="prec-step alt">
+          <span class="ps-num">2b · Parallel</span>
+          <b>LLM gateway reply</b>
+          <span>Applies once an agent routes through <code>/ai-egress</code>.</span>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- Tab 2: Automation & Data -->
+  <div class="ctrl-pane" id="cpane-data">
+    <div class="shell" style="margin-bottom:12px">
+      <div class="card-head"><h2>Bot Auto-Escalation</h2></div>
+      <div class="card-body">
+        <label class="switch" for="autoEsc">
+          <input type="checkbox" id="autoEsc">
+          <span>Automatically escalate confirmed bots (bait → collect → sabotage → burn)</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="shell">
+      <div class="card-head"><h2>Data Retention &amp; Cleanup</h2><span class="ch-meta" id="retStatus">off</span></div>
+      <div class="card-body">
+        <p class="ctrl-note">Select which categories to clean, then either schedule automatic cleanup every 6 hours or run a one-off manual cleanup (including <b>All time</b>). <span id="retDbSize" style="font-family:var(--mono);color:var(--txt-2)"></span></p>
+        <div class="grid-2">
+          <div>
+            <div class="cmd-label" style="margin-bottom:8px"><span>1 · Select data to clean</span></div>
+            <div class="ret-check-list" id="retTargets">
+              <label class="ret-check"><input type="checkbox" value="ssh_noise"><span><b>SSH noise</b><small>Brute-force auth attempts, probes, connects &amp; pubkeys</small></span></label>
+              <label class="ret-check"><input type="checkbox" value="events"><span><b>Raw HTTP events</b><small>Request log rows from the sensor middleware</small></span></label>
+              <label class="ret-check"><input type="checkbox" value="captures_other"><span><b>Other captures (opt-in)</b><small>Attributed keys, enrollments, exfil &amp; LLM traffic</small></span></label>
+              <label class="ret-check"><input type="checkbox" value="sessions"><span><b>Orphaned sessions</b><small>Only sessions with no remaining events or captures</small></span></label>
+              <label class="ret-check"><input type="checkbox" value="ipintel"><span><b>Stale IP intel</b><small>Only rows with no matching session</small></span></label>
+            </div>
+          </div>
+
+          <div class="col-stack">
+            <div class="ret-box">
+              <div class="ret-box-title"><span>2a · Scheduled auto-cleanup</span><span>every 6h</span></div>
+              <label class="switch" for="retEnabled">
+                <input type="checkbox" id="retEnabled">
+                <span>Enable automatic cleanup</span>
+              </label>
+              <div class="ret-actions">
+                <div class="sel-wrap">
+                  <select id="retDays" aria-label="Auto-delete older than">
+                    <option value="7">Older than 7 days</option>
+                    <option value="30" selected>Older than 30 days</option>
+                    <option value="90">Older than 90 days</option>
+                    <option value="365">Older than 365 days</option>
+                  </select>
+                </div>
+                <button class="fire inline" onclick="saveRetention()">Save Schedule</button>
+              </div>
+            </div>
+
+            <div class="ret-box danger">
+              <div class="ret-box-title"><span>2b · Manual cleanup</span><span>runs immediately</span></div>
+              <div class="ret-actions">
+                <div class="sel-wrap">
+                  <select id="retCleanDays" aria-label="Manual clean period">
+                    <option value="0">All time (delete all)</option>
+                    <option value="7">Older than 7 days</option>
+                    <option value="30" selected>Older than 30 days</option>
+                    <option value="90">Older than 90 days</option>
+                    <option value="365">Older than 365 days</option>
+                  </select>
+                </div>
+                <button class="fire inline" onclick="previewRetentionNow()">Preview</button>
+                <button class="fire inline btn-danger" onclick="runRetentionNow()">Clean now</button>
+              </div>
+              <label class="switch" for="retVacuum">
+                <input type="checkbox" id="retVacuum">
+                <span>Compact DB (VACUUM) after cleaning to free disk space</span>
+              </label>
+            </div>
+
+            <div class="modedesc" id="retLastRun" style="margin:0">No cleanup run recorded yet.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 3: Ledger & Alerts -->
+  <div class="ctrl-pane" id="cpane-ledger">
+    <div class="grid-2">
       <div class="shell">
         <div class="card-head"><h2>Capture Ledger</h2><span class="ch-meta" id="ledgerTotal">0 total</span></div>
         <div class="card-body" id="ctrlCaps"><div class="empty">No captures yet</div></div>
       </div>
 
       <div class="shell">
-        <div class="card-head"><h2>Console Access</h2><span class="vpill mut" id="tokBadge">checking</span></div>
+        <div class="card-head"><h2>Go-Signal Webhook</h2></div>
         <div class="card-body">
-          <p class="small muted" style="margin:0 0 12px">Applies immediately and persists to <code>.env</code> across restarts. Current browser storage updates automatically.</p>
-          <div class="cmd-sec" style="margin-top:0">
-            <div class="cmd-label"><label for="curTok">Current token</label></div>
-            <div class="field"><input id="curTok" type="password" placeholder="Leave empty in lab mode"></div>
+          <p class="ctrl-note">Receives a plain <code>http://</code> JSON POST on key events (registrations, leaked keys, JWTs, LLM gateway hits, SSH commands).</p>
+          <div class="inline-ctrl" style="margin-top:0">
+            <div class="field"><input id="notifyHook" placeholder="http://hooks.example/cb-signal" aria-label="Go-signal webhook URL"></div>
+            <button class="fire inline" onclick="applyHook()">Save</button>
           </div>
-          <div class="cmd-sec">
-            <div class="cmd-label"><label for="newTok">New token (min 8 chars)</label></div>
-            <div class="field"><input id="newTok" type="password" placeholder="Enter new token"></div>
-          </div>
-          <button class="fire inline" style="margin-top:12px" onclick="applyToken()">Update Token ↗</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 4: Access -->
+  <div class="ctrl-pane" id="cpane-access">
+    <div class="shell" style="max-width:520px">
+      <div class="card-head"><h2>Console Access</h2><span class="vpill mut" id="tokBadge">checking</span></div>
+      <div class="card-body">
+        <p class="ctrl-note">Applies immediately and persists atomically to <code>.env</code> across restarts. Your browser storage updates automatically.</p>
+        <div class="cmd-sec" style="margin-top:0">
+          <div class="cmd-label"><label for="curTok">Current token</label></div>
+          <div class="field"><input id="curTok" type="password" placeholder="Leave empty in lab mode"></div>
+        </div>
+        <div class="cmd-sec">
+          <div class="cmd-label"><label for="newTok">New token (min 8 chars)</label></div>
+          <div class="field"><input id="newTok" type="password" placeholder="Enter new token"></div>
+        </div>
+        <button class="fire inline" style="margin-top:12px" onclick="applyToken()">Update Token ↗</button>
       </div>
     </div>
   </div>
@@ -2463,6 +2573,14 @@ async function refresh(){
     }
   }
   if($('retStatus'))$('retStatus').textContent=st.retention_enabled?`on · >${st.retention_days||30}d`:'off';
+  if($('sumPageMode'))$('sumPageMode').textContent=st.global_mode||'bait';
+  if($('sumGwMode'))$('sumGwMode').textContent=st.llm_action||'terminate';
+  if($('sumRet'))$('sumRet').textContent=st.retention_enabled?`>${st.retention_days||30}d`:'off';
+  if(typeof st.db_size_bytes==='number'){
+    const mb=(st.db_size_bytes/(1024*1024)).toFixed(2)+' MB';
+    if($('retDbSize'))$('retDbSize').textContent=`Current DB: ${mb}`;
+    if($('sumDbSize'))$('sumDbSize').textContent=mb;
+  }
   if($('retLastRun')){
     const lr=st.retention_last_result;
     if(lr&&lr.deleted){
@@ -2518,6 +2636,14 @@ async function applyStage(){
     body:JSON.stringify({llm_stage_rounds:rounds,llm_action_after:after})});
   toast(`Stage: ${rounds} neutral rounds, then ${after}`);
 }
+function setCtrlTab(name){
+  const valid=['defense','data','ledger','access'];
+  const tab=valid.includes(name)?name:'defense';
+  document.querySelectorAll('.ctrl-tab').forEach(b=>b.classList.toggle('on',b.dataset.ctab===tab));
+  document.querySelectorAll('.ctrl-pane').forEach(p=>p.classList.toggle('on',p.id==='cpane-'+tab));
+  try{localStorage.setItem('cb_ctrl_tab',tab);}catch(_){}
+}
+try{setCtrlTab(localStorage.getItem('cb_ctrl_tab')||'defense');}catch(_){}
 async function applyHook(){
   const v=$('notifyHook').value.trim();
   await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notify_webhook:v})});
@@ -2538,17 +2664,31 @@ async function saveRetention(){
     refresh();
   }catch(e){toast('Failed to save retention: '+(e.message||e),'warn');}
 }
+async function previewRetentionNow(){
+  const days=parseInt(($('retCleanDays')||$('retDays')).value,10);
+  const targets=selectedRetentionTargets();
+  if(!targets.length){toast('Select at least one data category to preview','warn');return;}
+  try{
+    const r=await j('/fire-control/api/retention/preview',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({days,targets})});
+    const d=r?.preview?.deleted||{};
+    const scope=days===0?'ALL':`>${days}d`;
+    if($('retLastRun'))$('retLastRun').textContent=`Preview (${scope}): would remove ${d.total||0} rows (ssh_noise=${d.ssh_noise||0}, events=${d.events||0}, other=${d.captures_other||0}, sessions=${d.sessions||0}, ipintel=${d.ipintel||0}).`;
+    toast(`Preview: ${d.total||0} row(s) would be removed`);
+  }catch(e){toast('Preview failed: '+(e.message||e),'warn');}
+}
 async function runRetentionNow(){
   const days=parseInt(($('retCleanDays')||$('retDays')).value,10);
   const targets=selectedRetentionTargets();
+  const vacuum=!!($('retVacuum')&&$('retVacuum').checked);
   if(!targets.length){toast('Select at least one data category to clean','warn');return;}
   const scopeText=days===0?'ALL rows (all time)':`rows older than ${days} days`;
-  if(!confirm(`Delete ${scopeText} for [${targets.join(', ')}]? This cannot be undone.`))return;
+  if(!confirm(`Delete ${scopeText} for [${targets.join(', ')}]${vacuum?' and VACUUM DB':''}? This cannot be undone.`))return;
   try{
     const r=await j('/fire-control/api/retention/run',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({days,targets})});
+      body:JSON.stringify({days,targets,vacuum})});
     const total=r?.result?.deleted?.total??0;
-    toast(`Cleanup complete: ${total} row(s) removed`);
+    toast(`Cleanup complete: ${total} row(s) removed${vacuum?' (DB compacted)':''}`);
     refresh();
   }catch(e){toast('Cleanup failed: '+(e.message||e),'warn');}
 }

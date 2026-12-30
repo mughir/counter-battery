@@ -167,6 +167,56 @@ pub async fn http_send(
     timeout(dur, fut).await.ok().flatten()
 }
 
+/// Bounded raw-TCP HTTP/1.0 GET returning raw response bytes (plain `http://`
+/// only, no TLS). Shared by `ipintel` for geo, Docker, and fingerprint grabs.
+pub(crate) async fn http_get_raw(
+    host: &str,
+    port: u16,
+    path: &str,
+    user_agent: &str,
+    max_bytes: usize,
+    dur: Duration,
+) -> Option<Vec<u8>> {
+    if has_crlf(host) || has_crlf(path) || has_crlf(user_agent) {
+        return None;
+    }
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+    let addr = if clean_host.contains(':') {
+        format!("[{clean_host}]:{port}")
+    } else {
+        format!("{clean_host}:{port}")
+    };
+    let host_hdr = if clean_host.contains(':') {
+        format!("[{clean_host}]")
+    } else {
+        clean_host.to_string()
+    };
+    let req = format!(
+        "GET {path} HTTP/1.0\r\nHost: {host_hdr}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    );
+    let fut = async move {
+        let mut s = TcpStream::connect(&addr).await.ok()?;
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 2048];
+        loop {
+            match s.read(&mut tmp).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.len() >= max_bytes {
+                        buf.truncate(max_bytes);
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        Some(buf)
+    };
+    timeout(dur, fut).await.ok().flatten()
+}
+
 /// Minimal raw-TCP HTTP/1.1 POST returning `(status, body)`. Handles both
 /// `Content-Length` / `Connection: close` bodies and `Transfer-Encoding: chunked`.
 /// Plain `http://` only (used by `counterbattery mcp` stdio bridge to talk to

@@ -146,6 +146,7 @@ pub(crate) fn compute_stats() -> Value {
         "retention_targets": ret_targets,
         "retention_last_run": ret_last_run,
         "retention_last_result": ret_last_result,
+        "db_size_bytes": db::db_size_bytes(),
     })
 }
 
@@ -584,7 +585,7 @@ pub(crate) fn apply_settings(body: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_retention(body: &Value) -> Result<Value, String> {
+fn parse_retention_args(body: &Value) -> Result<(i64, Vec<String>), String> {
     let (_enabled, default_days, default_targets) = db::retention_config();
     let days = match body.get("days") {
         Some(v) if !v.is_null() => {
@@ -618,9 +619,36 @@ pub(crate) fn run_retention(body: &Value) -> Result<Value, String> {
     if targets.is_empty() {
         return Err("select at least one retention target to clean".to_string());
     }
+    Ok((days, targets))
+}
+
+pub(crate) fn preview_retention(body: &Value) -> Result<Value, String> {
+    let (days, targets) = parse_retention_args(body)?;
+    let res = db::retention_preview(days, &targets);
+    let mut val = res.to_json();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("db_size_bytes".into(), json!(db::db_size_bytes()));
+    }
+    Ok(val)
+}
+
+pub(crate) fn run_retention(body: &Value) -> Result<Value, String> {
+    let (days, targets) = parse_retention_args(body)?;
+    let do_vacuum = body.get("vacuum").and_then(Value::as_bool).unwrap_or(false);
     let res = db::prune_data(days, &targets);
     db::record_retention_run(&res);
-    Ok(res.to_json())
+    let mut val = res.to_json();
+    if do_vacuum {
+        let size_after = db::vacuum_db()?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("vacuumed".into(), json!(true));
+            obj.insert("db_size_bytes".into(), json!(size_after));
+        }
+    } else if let Some(obj) = val.as_object_mut() {
+        obj.insert("vacuumed".into(), json!(false));
+        obj.insert("db_size_bytes".into(), json!(db::db_size_bytes()));
+    }
+    Ok(val)
 }
 
 // ------------------------------------------------------------- harvest view

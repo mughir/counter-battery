@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS ipintel (
     ports_json TEXT,
     updated REAL
 );
+
+CREATE TABLE IF NOT EXISTS program_tokens (
+    token TEXT PRIMARY KEY,
+    session_id TEXT,
+    issued_at REAL,
+    data_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_program_tokens_session ON program_tokens(session_id, issued_at);
 "#;
 
 static CONN: Lazy<Mutex<Connection>> = Lazy::new(|| {
@@ -95,8 +103,42 @@ static CONN: Lazy<Mutex<Connection>> = Lazy::new(|| {
     )
     .expect("configure sqlite pragmas");
     conn.execute_batch(SCHEMA).expect("init schema");
+    migrate_legacy_program_tokens(&conn);
     Mutex::new(conn)
 });
+
+/// One-time migration from the legacy `kv['program_tokens']` JSON blob into the
+/// dedicated `program_tokens` table. Preserves existing tokens across upgrades.
+fn migrate_legacy_program_tokens(conn: &Connection) {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT v FROM kv WHERE k='program_tokens'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+    let Some(raw) = raw else { return };
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+        for (tok, info) in map {
+            let sid = info
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let issued_at = info
+                .get("issued_at")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO program_tokens(token, session_id, issued_at, data_json) \
+                 VALUES(?1,?2,?3,?4)",
+                params![tok, sid, issued_at, info.to_string()],
+            );
+        }
+    }
+    let _ = conn.execute("DELETE FROM kv WHERE k='program_tokens'", []);
+}
 
 /// Unix epoch seconds as a float, matching Python's `time.time()`.
 pub fn now() -> f64 {
@@ -583,6 +625,183 @@ pub fn session_json(s: &Session) -> Value {
     })
 }
 
+// --- Program tokens ----------------------------------------------------------
+
+pub fn program_token_insert(token: &str, session_id: &str, issued_at: f64, data: &Value) {
+    let conn = CONN.lock().unwrap();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO program_tokens(token, session_id, issued_at, data_json) \
+         VALUES(?1,?2,?3,?4)",
+        params![token, session_id, issued_at, data.to_string()],
+    );
+}
+
+pub fn program_token_get(token: &str) -> Option<Value> {
+    if token.is_empty() {
+        return None;
+    }
+    let conn = CONN.lock().unwrap();
+    let raw: String = conn
+        .query_row(
+            "SELECT data_json FROM program_tokens WHERE token=?1",
+            params![token],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn program_token_latest_for_session(session_id: &str) -> Option<Value> {
+    let conn = CONN.lock().unwrap();
+    let raw: String = conn
+        .query_row(
+            "SELECT data_json FROM program_tokens WHERE session_id=?1 \
+             ORDER BY issued_at DESC LIMIT 1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn program_token_update(token: &str, patch: Map<String, Value>) {
+    let conn = CONN.lock().unwrap();
+    let Ok(raw) = conn.query_row(
+        "SELECT data_json FROM program_tokens WHERE token=?1",
+        params![token],
+        |r| r.get::<_, String>(0),
+    ) else {
+        return;
+    };
+    let mut rec = match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Object(m)) => m,
+        _ => return,
+    };
+    for (k, v) in patch {
+        rec.insert(k, v);
+    }
+    let _ = conn.execute(
+        "UPDATE program_tokens SET data_json=?1 WHERE token=?2",
+        params![Value::Object(rec).to_string(), token],
+    );
+}
+
+/// Total size of the SQLite DB on disk (main file + `-wal` + `-shm`).
+pub fn db_size_bytes() -> u64 {
+    let base = CONFIG.db_path.to_string_lossy();
+    let candidates = [
+        CONFIG.db_path.clone(),
+        std::path::PathBuf::from(format!("{base}-wal")),
+        std::path::PathBuf::from(format!("{base}-shm")),
+    ];
+    candidates
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+        .sum()
+}
+
+/// Checkpoint WAL and vacuum the database to reclaim freed disk pages.
+pub fn vacuum_db() -> Result<u64, String> {
+    let conn = CONN.lock().unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+        .map_err(|e| format!("vacuum failed: {e}"))?;
+    drop(conn);
+    Ok(db_size_bytes())
+}
+
+/// Count rows that *would* be deleted by `prune_data(days, targets)` without
+/// modifying the database.
+pub fn retention_preview(days: i64, targets: &[String]) -> RetentionResult {
+    let all_time = days == 0;
+    let cutoff = if all_time {
+        0.0
+    } else {
+        now() - (days.max(1) as f64) * 86400.0
+    };
+    let mut res = RetentionResult {
+        days,
+        cutoff_ts: cutoff,
+        targets: targets.to_vec(),
+        ..Default::default()
+    };
+    if targets.is_empty() {
+        return res;
+    }
+    let has = |name: &str| targets.iter().any(|t| t == name);
+    let conn = CONN.lock().unwrap();
+    let count = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> usize {
+        conn.query_row(sql, p, |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as usize
+    };
+    if has("events") {
+        res.deleted_events = if all_time {
+            count("SELECT COUNT(*) FROM events", &[])
+        } else {
+            count("SELECT COUNT(*) FROM events WHERE ts < ?1", &[&cutoff])
+        };
+    }
+    if has("ssh_noise") {
+        res.deleted_ssh_noise = if all_time {
+            count(
+                "SELECT COUNT(*) FROM captures WHERE kind IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                &[],
+            )
+        } else {
+            count(
+                "SELECT COUNT(*) FROM captures WHERE ts < ?1 AND kind IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                &[&cutoff],
+            )
+        };
+    }
+    if has("captures_other") {
+        res.deleted_captures_other = if all_time {
+            count(
+                "SELECT COUNT(*) FROM captures WHERE kind NOT IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                &[],
+            )
+        } else {
+            count(
+                "SELECT COUNT(*) FROM captures WHERE ts < ?1 AND kind NOT IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                &[&cutoff],
+            )
+        };
+    }
+    if has("sessions") {
+        res.deleted_sessions = if all_time {
+            count(
+                "SELECT COUNT(*) FROM sessions \
+                 WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = sessions.id) \
+                 AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.session_id = sessions.id)",
+                &[],
+            )
+        } else {
+            count(
+                "SELECT COUNT(*) FROM sessions WHERE last_seen < ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = sessions.id) \
+                 AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.session_id = sessions.id)",
+                &[&cutoff],
+            )
+        };
+    }
+    if has("ipintel") {
+        res.deleted_ipintel = if all_time {
+            count(
+                "SELECT COUNT(*) FROM ipintel \
+                 WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.ip = ipintel.ip)",
+                &[],
+            )
+        } else {
+            count(
+                "SELECT COUNT(*) FROM ipintel WHERE updated < ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.ip = ipintel.ip)",
+                &[&cutoff],
+            )
+        };
+    }
+    res
+}
+
 // --- Data retention / auto-cleanup -------------------------------------------
 
 pub const RETENTION_DAYS_OPTIONS: &[i64] = &[7, 30, 90, 365];
@@ -864,5 +1083,32 @@ mod tests {
         assert_eq!(rem_ssh_after, 0);
         assert_eq!(rem_sec_after, 1);
         let _ = conn.execute("DELETE FROM captures WHERE session_id=?1", params![tag]);
+    }
+
+    #[test]
+    fn program_tokens_crud_and_preview() {
+        init();
+        let tok = "scope-unit-test-token";
+        let sid = "pt-test-session";
+        let info = json!({"token": tok, "session": sid, "handle": "tester"});
+        program_token_insert(tok, sid, 12345.0, &info);
+        assert_eq!(
+            program_token_get(tok).unwrap()["handle"],
+            json!("tester")
+        );
+        assert_eq!(
+            program_token_latest_for_session(sid).unwrap()["token"],
+            json!(tok)
+        );
+        let mut patch = Map::new();
+        patch.insert("verified".into(), json!(true));
+        program_token_update(tok, patch);
+        assert_eq!(program_token_get(tok).unwrap()["verified"], json!(true));
+        let conn = CONN.lock().unwrap();
+        let _ = conn.execute("DELETE FROM program_tokens WHERE token=?1", params![tok]);
+        drop(conn);
+
+        let prev = retention_preview(30, &["ssh_noise".to_string()]);
+        assert_eq!(prev.days, 30);
     }
 }

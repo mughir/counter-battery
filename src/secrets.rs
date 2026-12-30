@@ -492,3 +492,18 @@ pub fn harvest_request(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_key_and_mask_handle_known_vendors() {
+        assert_eq!(classify_key("sk-ant-api03-abcdefghijklmnop").0, "anthropic");
+        assert_eq!(classify_key("sk-proj-abcdefghijklmnop").0, "openai");
+        assert_eq!(classify_key("AIzaSyA123456789012345678901234567890").0, "google");
+        assert_eq!(classify_key("not-a-real-vendor-key").0, "unknown");
+        assert_eq!(mask("short"), "shor…");
+        assert_eq!(mask("sk-ant-api03-1234567890"), "sk-ant-api…7890");
+    }
+}

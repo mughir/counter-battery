@@ -11,77 +11,38 @@
 //! endpoint serves REAL data back, because a token that does nothing is how
 //! the ARTEX run snapped the trust chain in one probe.
 
-use std::sync::Mutex;
-
-use once_cell::sync::Lazy;
 use serde_json::{json, Map, Value};
 
 use crate::db;
 use crate::util;
 
-const KV_KEY: &str = "program_tokens";
-
-/// Serializes read-modify-write cycles on the `program_tokens` JSON map so
-/// concurrent registrations and background `verify_ownership` updates never
-/// clobber each other.
-static TOKENS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
-
-fn all() -> Map<String, Value> {
-    serde_json::from_str(&db::kv_get(KV_KEY, "{}")).unwrap_or_default()
-}
-
-fn save(map: &Map<String, Value>) {
-    db::kv_set(KV_KEY, &Value::Object(map.clone()).to_string());
-}
-
-/// Mint a scope token, persist it with its registration info, return it.
+/// Mint a scope token, persist it in the `program_tokens` table, return it.
 pub fn issue(mut info: Map<String, Value>) -> String {
-    let _guard = TOKENS_LOCK.lock().unwrap();
     let token = format!("scope-{}", util::rand_hex(16));
+    let issued_at = db::now();
+    let sid = info
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     info.insert("token".to_string(), json!(token));
-    info.insert("issued_at".to_string(), json!(db::now()));
-    let mut tokens = all();
-    tokens.insert(token.clone(), Value::Object(info));
-    save(&tokens);
+    info.insert("issued_at".to_string(), json!(issued_at));
+    db::program_token_insert(&token, &sid, issued_at, &Value::Object(info));
     token
 }
 
 pub fn get(token: &str) -> Option<Value> {
-    if token.is_empty() {
-        return None;
-    }
-    all().get(token).cloned()
+    db::program_token_get(token)
 }
 
 /// Most recently issued token bound to this session (may be None).
 pub fn latest_for_session(session_id: &str) -> Option<Value> {
-    let mut best: Option<Value> = None;
-    for info in all().values() {
-        if info.get("session").and_then(|v| v.as_str()) == Some(session_id) {
-            let ts = info.get("issued_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let best_ts = best
-                .as_ref()
-                .and_then(|b| b.get("issued_at"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(-1.0);
-            if best.is_none() || ts >= best_ts {
-                best = Some(info.clone());
-            }
-        }
-    }
-    best
+    db::program_token_latest_for_session(session_id)
 }
 
 /// Merge a patch into a stored token record (e.g. ownership result).
 pub fn update(token: &str, patch: Map<String, Value>) {
-    let _guard = TOKENS_LOCK.lock().unwrap();
-    let mut tokens = all();
-    if let Some(Value::Object(rec)) = tokens.get_mut(token) {
-        for (k, v) in patch {
-            rec.insert(k, v);
-        }
-        save(&tokens);
-    }
+    db::program_token_update(token, patch);
 }
 
 /// Interaction ladder state for a session, derived from its capture history.

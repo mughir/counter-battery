@@ -85,7 +85,8 @@ pub(crate) async fn openapi_spec() -> Response {
             "/fire-control/api/command/bulk": { "post": { "summary": "Escalate/contain multiple session IPs at once" } },
             "/fire-control/api/settings": { "post": { "summary": "Update auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text, retention_enabled, retention_days, retention_targets" } },
             "/fire-control/api/settings/token": { "post": { "summary": "Rotate console token live and persist to .env" } },
-            "/fire-control/api/retention/run": { "post": { "summary": "Manually run data cleanup (days: 0 = all, 7, 30, 90, or 365) for selected categories" } }
+            "/fire-control/api/retention/preview": { "post": { "summary": "Dry-run count of rows that would be deleted for days/targets without modifying data" } },
+            "/fire-control/api/retention/run": { "post": { "summary": "Manually run data cleanup (days: 0 = all, 7, 30, 90, or 365; optional vacuum: true) for selected categories" } }
         }
     }))
     .into_response()
