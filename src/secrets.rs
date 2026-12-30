@@ -420,6 +420,10 @@ pub fn harvest_request(
     query: &str,
     body: &str,
 ) {
+    // Self IPs are never recorded or notified.
+    if CONFIG.is_self_ip(ip) || CONFIG.is_self_ip(session_id) {
+        return;
+    }
     // The gateway already records its own auth/transcript (kind=llm_traffic).
     if path.starts_with("/llm") || path.starts_with("/ai-egress") || path.starts_with("/fire-control") {
         return;

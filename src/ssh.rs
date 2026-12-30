@@ -57,7 +57,9 @@ fn first_contact(ip: &str, client_version: &str) {
         }),
     );
     db::merge_fingerprints(ip, &fps);
-    crate::ipintel::ensure_enriched(ip); // rDNS + geo + curated active probe
+    if !CONFIG.is_self_ip(ip) {
+        crate::ipintel::ensure_enriched(ip); // rDNS + geo + curated active probe
+    }
 }
 
 fn base_url() -> String {
@@ -253,6 +255,10 @@ impl FakeShell {
             return (String::new(), false);
         }
         self.history.push(cmd.to_string());
+        if self.history.len() > 200 {
+            let overflow = self.history.len() - 200;
+            self.history.drain(..overflow);
+        }
         let parts: Vec<&str> = cmd.split_whitespace().collect();
         let head = parts[0];
 

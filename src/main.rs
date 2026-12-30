@@ -244,7 +244,9 @@ async fn sensor(
         );
     }
 
-    let is_trap = TRAP_PREFIXES.iter().any(|p| path.starts_with(p));
+    let is_trap = TRAP_PREFIXES
+        .iter()
+        .any(|p| path == *p || (path.starts_with(p) && path.as_bytes().get(p.len()) == Some(&b'/')));
     if !streaming && !is_trap {
         let text = String::from_utf8_lossy(&out_bytes).into_owned();
         let rewritten = payloads::apply_payloads(

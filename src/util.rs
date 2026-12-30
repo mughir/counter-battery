@@ -1,23 +1,12 @@
 //! Small shared helpers (token/id generation, minimal outbound HTTP).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use rand::Rng;
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn entropy() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}", nanos, c)
-}
 
 pub fn sha1_hex(s: &str) -> String {
     let mut h = Sha1::new();
@@ -25,11 +14,54 @@ pub fn sha1_hex(s: &str) -> String {
     hex::encode(h.finalize())
 }
 
-/// Random lowercase-hex string of `n` chars (n <= 40). Stand-in for
-/// `uuid.uuid4().hex[:n]` — unpredictable enough for fake tokens/ids.
+/// Cryptographically random lowercase-hex string of `n` chars (n <= 64).
 pub fn rand_hex(n: usize) -> String {
-    let h = sha1_hex(&entropy());
-    h.chars().take(n.min(40)).collect()
+    let len = n.min(64);
+    let byte_count = len.div_ceil(2);
+    let mut bytes = vec![0u8; byte_count];
+    rand::rng().fill_bytes(&mut bytes);
+    let mut out = hex::encode(bytes);
+    out.truncate(len);
+    out
+}
+
+/// Parse an HTTP authority (`host`, `host:port`, `[::1]`, or `[::1]:port`) into
+/// `(host_without_brackets, port, socket_addr)`.
+pub(crate) fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16, String)> {
+    if authority.is_empty() || authority.contains(['\r', '\n', ' ', '\t']) {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (h, after) = rest.split_once(']')?;
+        if h.is_empty() {
+            return None;
+        }
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>().ok()?
+        } else if after.is_empty() {
+            default_port
+        } else {
+            return None;
+        };
+        (h.to_string(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.is_empty() || h.contains(':') {
+            return None;
+        }
+        (h.to_string(), p.parse::<u16>().ok()?)
+    } else {
+        (authority.to_string(), default_port)
+    };
+    let sock = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    Some((host, port, sock))
+}
+
+fn has_crlf(s: &str) -> bool {
+    s.contains(['\r', '\n'])
 }
 
 /// Minimal raw-TCP HTTP/1.1 client — **plain `http://` only, no TLS**, the same
@@ -52,14 +84,23 @@ pub async fn http_send(
     let slash = after.find('/').unwrap_or(after.len());
     let authority = &after[..slash];
     let path = if slash < after.len() { &after[slash..] } else { "/" };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(80)),
-        None => (authority.to_string(), 80u16),
+    if has_crlf(method) || has_crlf(path) {
+        return None;
+    }
+    let (host, port, addr) = split_authority(authority, 80)?;
+    let host_header = if host.contains(':') {
+        if port == 80 { format!("[{host}]") } else { format!("[{host}]:{port}") }
+    } else if port == 80 {
+        host
+    } else {
+        format!("{host}:{port}")
     };
-    let path = path.to_string();
     let body = body.unwrap_or("").to_string();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
     for (k, v) in headers {
+        if has_crlf(k) || has_crlf(v) {
+            return None;
+        }
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     if method != "GET" || !body.is_empty() {
@@ -67,7 +108,6 @@ pub async fn http_send(
     }
     req.push_str("\r\n");
     req.push_str(&body);
-    let addr = format!("{host}:{port}");
     let fut = async move {
         let mut s = TcpStream::connect(&addr).await.ok()?;
         s.write_all(req.as_bytes()).await.ok()?;
@@ -96,19 +136,28 @@ pub async fn http_post_json(
     let slash = after.find('/').unwrap_or(after.len());
     let authority = &after[..slash];
     let path = if slash < after.len() { &after[slash..] } else { "/" };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(80)),
-        None => (authority.to_string(), 80u16),
+    if has_crlf(path) {
+        return Err("invalid request path".to_string());
+    }
+    let (host, port, addr) = split_authority(authority, 80)
+        .ok_or_else(|| format!("invalid URL authority: {authority}"))?;
+    let host_header = if host.contains(':') {
+        if port == 80 { format!("[{host}]") } else { format!("[{host}]:{port}") }
+    } else if port == 80 {
+        host
+    } else {
+        format!("{host}:{port}")
     };
-    let host_header = if port == 80 { host.clone() } else { format!("{host}:{port}") };
     let mut req = format!(
         "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nConnection: close\r\n"
     );
     for (k, v) in headers {
+        if has_crlf(k) || has_crlf(v) {
+            return Err("invalid header value".to_string());
+        }
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-    let addr = format!("{host}:{port}");
     let fut = async move {
         let mut s = TcpStream::connect(&addr)
             .await
@@ -120,11 +169,9 @@ pub async fn http_post_json(
         s.read_to_end(&mut raw)
             .await
             .map_err(|e| format!("read {addr}: {e}"))?;
-        let text = String::from_utf8_lossy(&raw).into_owned();
-        let (head, body_part) = text
-            .split_once("\r\n\r\n")
-            .or_else(|| text.split_once("\n\n"))
+        let (head_bytes, body_bytes) = split_http_head(&raw)
             .ok_or_else(|| "invalid HTTP response".to_string())?;
+        let head = String::from_utf8_lossy(head_bytes);
         let mut lines = head.lines();
         let status = lines
             .next()
@@ -132,10 +179,14 @@ pub async fn http_post_json(
             .and_then(|c| c.parse::<u16>().ok())
             .ok_or_else(|| "missing HTTP status code".to_string())?;
         let chunked = lines.any(|l| {
-            l.to_ascii_lowercase().contains("transfer-encoding:")
-                && l.to_ascii_lowercase().contains("chunked")
+            let low = l.to_ascii_lowercase();
+            low.contains("transfer-encoding:") && low.contains("chunked")
         });
-        let decoded = if chunked { decode_chunked(body_part) } else { body_part.to_string() };
+        let decoded = if chunked {
+            String::from_utf8_lossy(&decode_chunked_bytes(body_bytes)).into_owned()
+        } else {
+            String::from_utf8_lossy(body_bytes).into_owned()
+        };
         Ok((status, decoded))
     };
     timeout(dur, fut)
@@ -143,19 +194,75 @@ pub async fn http_post_json(
         .map_err(|_| "request timed out".to_string())?
 }
 
-fn decode_chunked(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some((len_line, after)) = rest.split_once("\r\n") {
+fn split_http_head(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some((&raw[..pos], &raw[pos + 4..]));
+    }
+    if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        return Some((&raw[..pos], &raw[pos + 2..]));
+    }
+    None
+}
+
+pub(crate) fn decode_chunked_bytes(mut rest: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") {
+        let len_line = std::str::from_utf8(&rest[..pos]).unwrap_or("");
         let hex_len = len_line.split(';').next().unwrap_or("").trim();
         let Ok(n) = usize::from_str_radix(hex_len, 16) else {
             break;
         };
+        let after = &rest[pos + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_authority_handles_ipv4_and_ipv6() {
+        assert_eq!(
+            split_authority("127.0.0.1:9090", 80),
+            Some(("127.0.0.1".into(), 9090, "127.0.0.1:9090".into()))
+        );
+        assert_eq!(
+            split_authority("example.com", 80),
+            Some(("example.com".into(), 80, "example.com:80".into()))
+        );
+        assert_eq!(
+            split_authority("[::1]:9090", 80),
+            Some(("::1".into(), 9090, "[::1]:9090".into()))
+        );
+        assert_eq!(
+            split_authority("[::1]", 80),
+            Some(("::1".into(), 80, "[::1]:80".into()))
+        );
+        assert_eq!(split_authority("[::1]junk", 80), None);
+        assert_eq!(split_authority("bad\r\nhost", 80), None);
+    }
+
+    #[test]
+    fn decode_chunked_handles_split_utf8() {
+        // "é" is [0xC3, 0xA9], split across two 1-byte chunks.
+        let raw = b"1\r\n\xc3\r\n1\r\n\xa9\r\n0\r\n\r\n";
+        let decoded = decode_chunked_bytes(raw);
+        assert_eq!(std::str::from_utf8(&decoded).unwrap(), "é");
+    }
+
+    #[test]
+    fn rand_hex_has_requested_length_and_varies() {
+        let a = rand_hex(16);
+        let b = rand_hex(16);
+        assert_eq!(a.len(), 16);
+        assert_eq!(b.len(), 16);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 }

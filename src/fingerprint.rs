@@ -308,6 +308,20 @@ pub fn behavior_observe(ip: &str, path: &str, method: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     let mut st = BEHAVIOR.lock().unwrap();
 
+    // Prevent unbounded growth from unique scanner IPs over long runs.
+    if st.hits.len() > 10_000 {
+        st.hits.retain(|_, v| {
+            v.retain(|(t, _)| now - t <= window);
+            !v.is_empty()
+        });
+    }
+    if st.options.len() > 10_000 {
+        st.options.retain(|_, v| {
+            v.retain(|t| now - t <= 60.0);
+            !v.is_empty()
+        });
+    }
+
     let hits = st.hits.entry(ip.to_string()).or_default();
     hits.push((now, path.to_string()));
     while hits.first().map(|(t, _)| now - t > window).unwrap_or(false) {

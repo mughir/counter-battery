@@ -98,6 +98,23 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     }
 }
 
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff = ab.len() ^ bb.len();
+    let len = ab.len().min(bb.len());
+    for i in 0..len {
+        diff |= (ab[i] ^ bb[i]) as usize;
+    }
+    diff == 0
+}
+
+fn ip_allowed(ip: &str, allowed: &[&str]) -> bool {
+    allowed.iter().any(|a| {
+        ip == *a || ((a.ends_with('.') || a.ends_with(':')) && ip.starts_with(*a))
+    })
+}
+
 /// Token via `Authorization: Bearer`, `X-Console-Token`, `?token=`, or
 /// `cb_token` cookie. With `CB_CONSOLE_TOKEN` empty, console is open on its
 /// own (loopback) listener.
@@ -106,17 +123,25 @@ fn authed(headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
     if tok.is_empty() {
         return true;
     }
-    if bearer_token(headers) == Some(tok.as_str()) {
-        return true;
+    if let Some(b) = bearer_token(headers) {
+        if ct_eq(b, &tok) {
+            return true;
+        }
     }
-    if q.get("token").map(|t| *t == tok).unwrap_or(false) {
-        return true;
+    if let Some(qt) = q.get("token") {
+        if ct_eq(qt, &tok) {
+            return true;
+        }
     }
-    if headers.get("x-console-token").and_then(|v| v.to_str().ok()) == Some(tok.as_str()) {
-        return true;
+    if let Some(xt) = headers.get("x-console-token").and_then(|v| v.to_str().ok()) {
+        if ct_eq(xt, &tok) {
+            return true;
+        }
     }
-    if cookie_value(headers, "cb_token").as_deref() == Some(tok.as_str()) {
-        return true;
+    if let Some(ct) = cookie_value(headers, "cb_token") {
+        if ct_eq(&ct, &tok) {
+            return true;
+        }
     }
     false
 }
@@ -1970,7 +1995,7 @@ async fn allowlist(ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, nex
     let allowed: Vec<&str> = CONFIG.console_allow.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     if !allowed.is_empty() {
         let ip = addr.ip().to_string();
-        if !allowed.iter().any(|a| ip == *a || ip.starts_with(a)) {
+        if !ip_allowed(&ip, &allowed) {
             return (StatusCode::NOT_FOUND, Json(json!({ "detail": "not found" }))).into_response();
         }
     }
@@ -2030,5 +2055,25 @@ pub async fn start() {
     let app = router().into_make_service_with_connect_info::<SocketAddr>();
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("[battery] console server error: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_and_ct_eq_behave_safely() {
+        let allowed = ["10.0.0.1", "192.168.1.", "::1"];
+        assert!(ip_allowed("10.0.0.1", &allowed));
+        assert!(!ip_allowed("10.0.0.10", &allowed));
+        assert!(ip_allowed("192.168.1.42", &allowed));
+        assert!(!ip_allowed("192.168.2.42", &allowed));
+        assert!(ip_allowed("::1", &allowed));
+        assert!(!ip_allowed("::10", &allowed));
+
+        assert!(ct_eq("secret-token-123", "secret-token-123"));
+        assert!(!ct_eq("secret-token-123", "secret-token-124"));
+        assert!(!ct_eq("secret", "secret-token-123"));
     }
 }

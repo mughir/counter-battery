@@ -75,7 +75,10 @@ fn env_u16(key: &str, default: u16) -> u16 {
 
 fn env_bool(key: &str, default: bool) -> bool {
     match std::env::var(key) {
-        Ok(v) => v != "0",
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off" | ""
+        ),
         Err(_) => default,
     }
 }
@@ -106,7 +109,8 @@ pub struct Config {
     pub ipintel_external: bool,
 
     /// IPs/prefixes of reverse proxies allowed to set the real client IP via
-    /// X-Forwarded-For. Trailing dots are stripped so prefix matching works.
+    /// X-Forwarded-For. Dot- or colon-terminated entries match as prefixes;
+    /// all other entries require an exact match.
     pub trusted_proxies: Vec<String>,
 
     #[allow(dead_code)]
@@ -140,7 +144,7 @@ impl Config {
 
         let trusted_proxies = env_str("CB_TRUSTED_PROXIES", "127.0.0.1,::1")
             .split(',')
-            .map(|p| p.trim().trim_end_matches('.').to_string())
+            .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty())
             .collect();
 

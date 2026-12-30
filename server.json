@@ -3,7 +3,7 @@
   "name": "io.github.mughir/counterbattery-firecontrol",
   "title": "Counter Battery Fire Control",
   "description": "Defensive cyber-deception honeypot console for AI defender agents: identity-first operator triage, noise-separated harvest pagination, attribution dossiers, IP intel, and dynamic containment over MCP (stdio and Streamable HTTP).",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": {
     "url": "https://github.com/mughir/counter-battery",
     "source": "github"

@@ -1,6 +1,6 @@
 [package]
 name = "counterbattery"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Counter Battery — a honeypot that fights back (Rust port). Attacker-facing bait surface, request sensor, fingerprinting and SQLite intel store."
 license = "MIT"

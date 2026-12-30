@@ -122,16 +122,28 @@ struct HttpResp {
     body: String,
 }
 
+fn format_sock(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 /// Plain-http GET over raw TCP (HTTP/1.0, connection close). No TLS: used only
 /// for ip-api.com, Docker and fingerprint grabs, all of which speak http.
 async fn http_get(host: &str, port: u16, path: &str, dur: Duration) -> Option<HttpResp> {
-    let addr = format!("{host}:{port}");
+    let addr = format_sock(host, port);
     let path = path.to_string();
-    let host2 = host.to_string();
+    let host_hdr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
     let fut = async move {
         let mut s = TcpStream::connect(&addr).await.ok()?;
         let req = format!(
-            "GET {path} HTTP/1.0\r\nHost: {host2}\r\nUser-Agent: cb-intel/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.0\r\nHost: {host_hdr}\r\nUser-Agent: cb-intel/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
         );
         s.write_all(req.as_bytes()).await.ok()?;
         let mut buf: Vec<u8> = Vec::new();
@@ -243,12 +255,12 @@ async fn enrich(ip: &str) {
 // ------------------------------------------------------------- active probe
 
 async fn tcp_open(ip: &str, port: u16, dur: Duration) -> bool {
-    let addr = format!("{ip}:{port}");
+    let addr = format_sock(ip, port);
     matches!(timeout(dur, TcpStream::connect(&addr)).await, Ok(Ok(_)))
 }
 
 async fn ssh_banner(ip: &str, port: u16) -> Option<String> {
-    let addr = format!("{ip}:{port}");
+    let addr = format_sock(ip, port);
     let fut = async move {
         let mut s = TcpStream::connect(&addr).await.ok()?;
         let mut buf = [0u8; 128];
