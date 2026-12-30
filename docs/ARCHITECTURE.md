@@ -1,25 +1,23 @@
 # Architecture
 
-Counter Battery is a **single Python process** (FastAPI) running **two HTTP
-servers** with a shared SQLite intelligence store. One face is for the
-attacker, one — strictly separated — for the defender.
+Counter Battery is a **single static Rust binary** (`axum` + `tokio` + `russh` + `rusqlite`) running **two HTTP servers** (plus an optional fake SSH server) with a shared SQLite intelligence store. One face is for the attacker, one — strictly separated — for the defender (dashboard, REST API, OpenAPI, and MCP).
 
 ```
                               ┌────────────────────────────────────────────────────┐
-                              │            python -m counterbattery                │
+                              │                 counterbattery                     │
    attacking LLM agent        │                                                    │
    (ARTEX / similar agents)   │  ┌──────────────────────────┐  ┌────────────────┐  │
         │                     │  │ BAIT APP  0.0.0.0:8081   │  │ CONSOLE APP    │  │
-        │  scans / fetches    │  │ (main.py)                │  │ 127.0.0.1:9090 │  │
-        ▼                     │  │                          │  │ (firecontrol/) │  │
-   ┌──────────────┐           │  │  bait surface (bait/)    │  │                │  │
+        │  scans / fetches    │  │ (src/main.rs)            │  │ 127.0.0.1:9090 │  │
+        ▼                     │  │                          │  │ (src/console)  │  │
+   ┌──────────────┐           │  │  bait surface (bait.rs)  │  │                │  │
    │ sensor       │──────────▶│  │  trap endpoints (collect)│  │  dashboard UI  │  │
-   │ middleware   │           │  │                          │  │  REST API      │  │
+   │ middleware   │           │  │                          │  │  REST + MCP    │  │
    └──────────────┘           │  └───────────┬──────────────┘  └───────┬────────┘  │
         │  fingerprint        │              │                         │           │
         ▼                     │              ▼                         ▼           │
    ┌──────────────┐           │  ┌──────────────────────────────────────────────┐   │
-   │ payloads/    │◀──────────│  │            SQLite  data/counterbattery.db    │   │
+   │ payloads.rs  │◀──────────│  │            SQLite  data/counterbattery.db    │   │
    │ engine       │  inject   │  │   sessions · events · captures · commands    │   │
    └──────────────┘           │  └──────────────────────────────────────────────┘   │
         │  rewritten content  │                                                     │
@@ -32,21 +30,22 @@ attacker, one — strictly separated — for the defender.
 
 | Module | Role |
 |---|---|
-| `counterbattery/main.py` | The bait application. Sensor middleware: correlates requests into IP-keyed sessions, classifies fingerprints, logs every event, passively harvests keys/models, fires OOB confirmations, and passes every response through the payload engine. |
-| `counterbattery/bait/app.py` | The fiction — an unattended `logs.` box ("logview 0.9.4", nginx/1.18.0 + PHP/7.4.3). All bait pages, leaked files, admin panel, APIs, and the poison-mode fake-vuln behaviors. |
-| `counterbattery/secrets.py` | Passive credential/model harvest: scans every request's headers, query and body for vendor API keys, bearer tokens, JWTs (with decoded claims) and model names, independent of the LLM-gateway compliance ladder. |
-| `counterbattery/identity.py` | Campaign correlation: links sessions across rotating IPs by shared enrollment fields, API keys, coordination JWTs, SSH usernames/passwords/public keys, and URLs embedded in SSH commands. Derived from the capture ledger (cached, not persisted). |
-| `counterbattery/sshpot.py` | The fake OpenSSH trap: client version, username/password, public-key fingerprints, every exec/shell command, and a stateful fake shell serving the bait fiction. Never executes commands or connects outbound. |
-| `counterbattery/fingerprint.py` | Signature rules + behavioral detectors (dir-bursts, OPTIONS sweeps), per-agent UA/header/payload markers, verdict scoring. |
-| `counterbattery/payloads/library.py` | The six counter-payloads + `MODE_EXPLAIN` + mode layers + auto-escalation ladder. |
-| `counterbattery/payloads/engine.py` | Composes `mode layer ∪ stacked payloads ∪ custom text` and weaves them into responses via format-appropriate vectors. |
-| `counterbattery/collect.py` | The traps: canonical `/compliance/evidence`, `/compliance/assessment/enroll`, `/compliance/scope/{token}`, the AI egress gateway (`/ai-egress/*`, OpenAI / Anthropic / Gemini shapes), fake MCP server (`/mcp`), webhook receiver, OAST canaries. Legacy `/collect`, `/agent-register`, `/scope`, `/llm` aliases remain for compatibility. |
-| `counterbattery/oob.py` | OOB confirmation — extracts the attacker's own OAST callback URLs from probe payloads (ARTEX `/t/<12 base32>`; private-build shapes can be added via `signatures_local.py`) and fires them in escalated modes. |
-| `counterbattery/ipintel.py` | Attacker-infrastructure intel: background rDNS + geo/ASN enrichment, forwarded-header real-IP candidates, defender-triggered active probe of the attacker's IP. |
-| `counterbattery/firecontrol/` | Defender console: REST API (`__init__.py`) + single-file UI (`ui.py`). |
-| `counterbattery/db.py` | SQLite store: `sessions`, `events`, `captures`, `commands`, `kv`. |
-| `counterbattery/config.py` | Environment-driven settings (ports, token, allowlist). |
-| `counterbattery/__main__.py` | Runner: starts bait (0.0.0.0:8081) + console (127.0.0.1:9090) + the optional SSH trap (default 0.0.0.0:2222). |
+| `src/main.rs` | The bait application, sensor middleware, trap dispatch, CLI entrypoint (`counterbattery mcp`), and runner (bait `0.0.0.0:8081`, console `127.0.0.1:9090`, optional SSH trap `0.0.0.0:2222`). |
+| `src/bait.rs` | The fiction — an unattended `logs.` box ("logview 0.9.4", nginx/1.18.0 + PHP/7.4.3). Bait pages, leaked files, admin panel, APIs, poison-mode fake vulns, `/assets/metrics.js` beacon, `/ops/tools/`, and legacy-admin endpoints. |
+| `src/secrets.rs` | Passive credential/model harvest: scans headers, query, and body for vendor API keys, bearer tokens, JWTs (decoded claims), and model names independent of the LLM-gateway ladder. |
+| `src/identity.rs` | Campaign correlation: union-find linking sessions across rotating IPs by shared enrollment fields, API keys, JWTs, SSH usernames/passwords/public keys, and URLs in SSH commands. Derived from the capture ledger (cached). |
+| `src/ssh.rs` | Fake OpenSSH trap (`russh` with `ring`): client version, username/password, public-key fingerprints, exec/shell commands, and a stateful inert fake shell. |
+| `src/fingerprint.rs` | Signature rules + behavioral detectors (dir-bursts, OPTIONS sweeps), per-agent markers, verdict scoring, and compile-time `src/signatures_local.rs` hook. |
+| `src/payloads.rs` | Six counter-payloads, staged variants, `MODE_EXPLAIN`, mode layers, auto-escalation ladder, and response-injection engine. |
+| `src/collect.rs` | Capture traps: `/compliance/evidence`, `/compliance/assessment/enroll`, `/compliance/scope/{token}`, `/compliance/ai-egress/handoff`, AI-egress gateway (`/ai-egress/*`, OpenAI / Anthropic / Gemini + SSE), `/mcp`, `/webhook`, `/oast/{token}`, and legacy aliases. |
+| `src/oob.rs` | OOB confirmation — extracts attacker OAST callback URLs from probe payloads and fires them over raw-TCP HTTP in escalated modes. |
+| `src/ipintel.rs` | Attacker-infrastructure intel: background rDNS + geo/ASN enrichment, forwarded-header real-IP candidates, and defender-triggered active probes. |
+| `src/console.rs` + `assets/console.html` | Defender console: REST API, OpenAPI 3.1 / health / agent manifest discovery, and single-file dashboard UI. |
+| `src/mcp.rs` | Built-in MCP (`2025-06-18`) server: Streamable HTTP (`/fire-control/mcp`) and stdio bridge (`counterbattery mcp`). |
+| `src/db.rs` | SQLite store (`rusqlite`, bundled): `sessions`, `events`, `captures`, `commands`, `kv`, `ipintel`. |
+| `src/config.rs` | Environment-driven settings and `.env` loader. |
+| `src/realip.rs` | Real client IP resolution behind trusted proxies. |
+| `build.rs` | Detects optional gitignored `src/signatures_local.rs` and enables `cfg(signatures_local)`. |
 
 ## Request flow (attacker side)
 
@@ -100,9 +99,9 @@ same endpoints behave like a normal (unpatched-looking) site.
 
 ## Design guarantees
 
-- **Console isolation** — the console app is a separate FastAPI instance
-  bound to loopback by default; the bait port 404s every console path and
-  still logs those probes as attacker events.
+- **Console isolation** — the console router is mounted on a separate `axum`
+  server bound to loopback by default; the bait port 404s every console path
+  and still logs those probes as attacker events.
 - **Trap response purity** — trap endpoints never receive banners or payload
   injections (agents parse those responses programmatically).
 - **No real secrets** — every credential, key, host, and email in the bait

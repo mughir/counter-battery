@@ -8,8 +8,8 @@ Two hostnames on one box, fronted by nginx with TLS:
 | `fire-control.your-bait-domain.example` | **Fire Control console** | `127.0.0.1:9090` (loopback-only bind) | private — token-gated, optionally IP-allowlisted |
 
 The console is **never reachable via the bait hostname** (separate vhosts) and
-the bait never exposes console paths (generic 404). One process
-(`python -m counterbattery`) runs both servers.
+the bait never exposes console paths (generic 404). One static Rust binary
+(`counterbattery`) runs both servers (plus the optional fake SSH trap).
 
 ## Cloudflare-fronted servers (your-bait-domain.example live deploy)
 
@@ -47,17 +47,16 @@ If sshd/sslh occupies origin :443, keep nginx on :80 exactly like this.
 
 ```bash
 # on the server
-git clone https://github.com/YOUR-GH-HANDLE/counter-battery /opt/counter-battery
+git clone https://github.com/mughir/counter-battery /opt/counter-battery
 cd /opt/counter-battery
-bash deploy/deploy.sh
+cargo build --release
 ```
 
-The script: installs nginx/certbot, creates a system user, builds the venv,
-**generates a random console token** into `/opt/counter-battery/.env`
-(prints it once — store it), installs the systemd service (hardened:
-read-only filesystem except `data/` and `.env`), and enables both nginx
-vhosts. Finish with the printed NEXT STEPS: DNS, `certbot --nginx`, unlock
-the console.
+Build the static binary (`target/release/counterbattery`), place a `.env`
+(modeled on `.env.example`) with a strong `CB_CONSOLE_TOKEN`, and run it behind
+nginx (see `deploy/nginx-counterbattery.conf` and
+`deploy/counterbattery.service`). Note: `deploy/deploy.sh` is the legacy Python
+setup script — adapt its `ExecStart` to `/opt/counter-battery/target/release/counterbattery`.
 
 ## Configuration on the server
 
@@ -70,7 +69,7 @@ CB_CONSOLE_PORT=9090
 CB_CONSOLE_ALLOW=203.0.113.7      # optional: your IP, hides console at nginx level
 CB_IPINTEL_EXTERNAL=1             # geo/ASN enrichment (third-party lookup)
 CB_TRUSTED_PROXIES=127.0.0.1,::1  # who may set the real client IP (default loopback)
-CB_SSH_ENABLED=1                  # fake SSH trap (paramiko); 0 keeps the port closed
+CB_SSH_ENABLED=1                  # fake SSH trap (russh); 0 keeps the port closed
 CB_SSH_PORT=2222                  # public trap port (use 22 if no real sshd)
 CB_SSH_MAX_CONN=16                # concurrent connections cap
 CB_BAIT_PUBLIC_URL=https://log-db.your-bait-domain.example
@@ -95,8 +94,8 @@ bait behaviors (poison/burn) and captures all key on the real source address.
 
 A direct attacker connection (no proxy involved) is never trusted: their
 forwarded headers are captured as intel *data* in the ATTACKER INFRA tab,
-never as identity. This is why `proxy_headers=False` is set on both servers —
-uvicorn's default would let loopback-sourced XFF spoof sessions.
+never as identity. This is enforced in `src/realip.rs` by checking the socket
+peer against `CB_TRUSTED_PROXIES` before reading forwarded headers.
 
 ## Verify
 

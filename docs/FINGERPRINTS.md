@@ -3,7 +3,7 @@
 Every request is classified into per-tool signatures and behavioral
 patterns, correlated per source IP, and rendered in the console as a verdict
 (`unknown probe` → `scripted client` → `automated tooling` →
-`AUTOMATED ATTACK AGENT`). Rules live in `counterbattery/fingerprint.py` and
+`AUTOMATED ATTACK AGENT`). Rules live in `src/fingerprint.rs` and
 were derived by reading the source of FailSafe ARTEX v0.3.32.
 
 ## Static signatures
@@ -67,9 +67,10 @@ markers** once scanning starts, and **behavior** — which is exactly what the
 bait surface is built to trigger.
 
 If you run private ARTEX builds with their own naming, add their UA
-families, markers, and header shapes to `counterbattery/signatures_local.py`
-(gitignored, never published). It contributes `EXTRA_RULES`,
-`EXTRA_MARKERS`, and `EXTRA_HIDDEN_PATHS` to the same engine.
+families, markers, and header shapes to `src/signatures_local.rs`
+(gitignored, never published; see `src/signatures_local.rs.example`).
+It contributes `EXTRA_MARKERS`, `EXTRA_HIDDEN_PATHS`, and `extra_hits(..)`
+to the same engine at compile time via `build.rs`.
 
 ## SSH trap and campaign correlation
 
@@ -81,7 +82,7 @@ full command stream all become captures under the same source-IP session.
 SCP/SFTP subsystem requests and `-L`/`-R` port-forward attempts are captured
 and rejected (no real subsystem or tunnel exists). The
 SSH username/password/public-key and every embeddable API key or coordination
-JWT also feed **campaign correlation** (`identity.py`): sessions that rotate
+JWT also feed **campaign correlation** (`src/identity.rs`): sessions that rotate
 IPs but share a strong identity token collapse into one campaign in the
 console and in `/fire-control/api/campaigns`. Weak/common values (root,
 admin, `password`, a bare X-Forwarded-For fuzz) are deliberately excluded from

@@ -56,8 +56,8 @@ The **ATTACKER INFRA** tab answers "who and what is actually attacking me":
   capture ledger (`attacker_probe`).
 
 > Honeypot hardening note: the bait server **never trusts forwarded headers
-> for client identity** (`proxy_headers=False`) — uvicorn's default would let
-> attackers spoof new sessions per request. Forwarded headers are captured as
+> for client identity** unless the socket peer matches `CB_TRUSTED_PROXIES`
+> (`src/realip.rs`). Forwarded headers from untrusted peers are captured as
 > intel data only.
 
 API: `GET /fire-control/api/ipintel/{ip}` · `POST /fire-control/api/ipintel/{ip}/probe`.
@@ -113,6 +113,12 @@ Three layers (details in the main README):
    requires the current token in the body, rejects weak/short values.
 3. **IP allowlist** — `CB_CONSOLE_ALLOW="127.,10.60.0."` (exact or prefix
    entries); disallowed sources get the same generic 404.
+
+## AI Defender Agents & MCP
+
+For autonomous SOC / blue-team agent access (Streamable HTTP MCP, stdio
+bridge, OpenAPI 3.1, and marketplace manifests), see
+[FIRECONTROL_MCP.md](FIRECONTROL_MCP.md).
 
 ## REST API
 

@@ -151,9 +151,10 @@ constant blob for every filename was a facade tell).
 
 ## Tool payloads (mechanical extraction)
 
-The `/ops/tools/` surface serves two static, cross-platform binaries (linux
-amd64/arm64, windows amd64, darwin arm64; UA-picked from one URL, packed
-strings, per-session byte-pinned):
+The `/ops/tools/` surface serves two static, cross-platform binaries from
+`CB_TOOLS_DIR` (defaults to `./tools`; linux amd64/arm64, windows amd64,
+darwin amd64/arm64; UA-picked from one URL, per-session byte-pinned; returns
+`404` when binaries are absent):
 
 | Tool | Fiction | What running it does |
 |---|---|---|
@@ -236,7 +237,7 @@ reported with the vendor's real endpoint — i.e. the attacker's **original
 base URL**, inferred from the key. Transcript mining surfaces their platform
 panel and infra URLs.
 
-Keys and model names are also captured **passively** (`secrets.py`) from any
+Keys and model names are also captured **passively** (`src/secrets.rs`) from any
 request — Authorization / `x-api-key` headers, `api_key`-style JSON fields,
 query strings, copied config — including requests that end in 401/404 and
 never reach the gateway. That is the fallback when the compliance ladder
@@ -251,7 +252,7 @@ escalated modes the honeypot extracts them and fires the callback itself:
   on their listener (if the operator's tunnel is reachable; the listener
   itself is loopback-only).
 - **Private builds**: other callback shapes (hex-token paths,
-  `<token>.<zone>` DNS, …) can be added via `signatures_local.py` regexes —
+  `<token>.<zone>` DNS, …) can be added via `src/signatures_local.rs` regexes —
   a bare TCP connect usually already registers on such listeners.
 
 A "confirmed" blind RCE is what makes agents escalate to real exploitation
