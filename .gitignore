@@ -1,0 +1,28 @@
+# Rust build artifacts
+/target
+
+# runtime state — never publish captured intel
+data/
+_smoke_data/
+*.log
+
+# private-build signatures — never publish
+src/signatures_local.rs
+counterbattery/signatures_local.py
+
+# local env
+.env
+
+# python / legacy tooling caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ruff_cache/
+
+# editors / os / local tool state
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+/.freebuff

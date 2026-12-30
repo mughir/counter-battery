@@ -1,0 +1,57 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.mughir/counterbattery-firecontrol",
+  "title": "Counter Battery Fire Control",
+  "description": "Defensive cyber-deception honeypot console for AI defender agents: identity-first operator triage, noise-separated harvest pagination, attribution dossiers, IP intel, and dynamic containment over MCP (stdio and Streamable HTTP).",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/mughir/counter-battery",
+    "source": "github"
+  },
+  "license": "MIT",
+  "categories": [
+    "security",
+    "blue-team",
+    "honeypot",
+    "threat-intelligence",
+    "soc"
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:9090/fire-control/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <CB_CONSOLE_TOKEN> (optional when bound strictly to loopback with empty CB_CONSOLE_TOKEN).",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "local",
+      "identifier": "counterbattery",
+      "transport": {
+        "type": "stdio"
+      },
+      "arguments": ["mcp"],
+      "environmentVariables": [
+        {
+          "name": "CB_CONSOLE_URL",
+          "description": "Base URL of the running Fire Control console listener.",
+          "isRequired": false,
+          "default": "http://127.0.0.1:9090"
+        },
+        {
+          "name": "CB_CONSOLE_TOKEN",
+          "description": "Fire Control console token (required when exposed beyond loopback).",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

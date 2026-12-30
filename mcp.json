@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "counterbattery-firecontrol": {
+      "command": "counterbattery",
+      "args": ["mcp"],
+      "env": {
+        "CB_CONSOLE_URL": "http://127.0.0.1:9090",
+        "CB_CONSOLE_TOKEN": ""
+      }
+    },
+    "counterbattery-firecontrol-http": {
+      "url": "http://127.0.0.1:9090/fire-control/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CB_CONSOLE_TOKEN}"
+      }
+    }
+  }
+}
