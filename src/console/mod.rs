@@ -60,7 +60,7 @@ use openapi::{agent_manifest, health, openapi_spec};
 pub(crate) use queries::{
     apply_bulk_command, apply_session_command, apply_settings, compute_captures, compute_dossier,
     compute_events, compute_harvest, compute_meta, compute_operators, compute_session_detail,
-    compute_sessions, compute_stats,
+    compute_sessions, compute_stats, run_retention,
 };
 
 macro_rules! require_auth {
@@ -236,6 +236,20 @@ async fn settings(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, 
     }
 }
 
+async fn retention_run(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
+    require_auth!(headers, q);
+    let payload = body_json(&body);
+    match tokio::task::spawn_blocking(move || run_retention(&payload)).await {
+        Ok(Ok(res)) => Json(json!({ "ok": true, "result": res })).into_response(),
+        Ok(Err(msg)) => bad_request(msg),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": format!("internal task error: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
 async fn change_token(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
     require_auth!(headers, q);
     let body = body_json(&body);
@@ -329,6 +343,7 @@ fn router() -> Router {
         .route("/fire-control/api/harvest", get(harvest))
         .route("/fire-control/api/settings", post(settings))
         .route("/fire-control/api/settings/token", post(change_token))
+        .route("/fire-control/api/retention/run", post(retention_run))
         .route("/fire-control/api/events", get(events))
         .route("/fire-control/api/ipintel/:ip", get(ip_intel))
         .route("/fire-control/api/ipintel/:ip/probe", post(ip_probe))

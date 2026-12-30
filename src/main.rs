@@ -387,7 +387,9 @@ async fn main() {
     let ssh_handle = tokio::spawn(ssh::start(shutdown_rx.clone()));
     // Defender console on its OWN loopback listener. Independent; a bind
     // failure there is logged and does not stop the bait server.
-    let console_handle = tokio::spawn(console::start(shutdown_rx));
+    let console_handle = tokio::spawn(console::start(shutdown_rx.clone()));
+    // Periodic data-retention cleanup loop (opt-in via settings).
+    let retention_handle = tokio::spawn(retention_loop(shutdown_rx));
 
     axum::serve(
         listener,
@@ -403,8 +405,45 @@ async fn main() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async move {
         let _ = ssh_handle.await;
         let _ = console_handle.await;
+        let _ = retention_handle.await;
     })
     .await;
+}
+
+async fn retention_loop(mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Skip the immediate startup tick so booting never triggers an unexpected prune.
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let (enabled, days, targets) = tokio::task::spawn_blocking(db::retention_config)
+                    .await
+                    .unwrap_or((false, 30, Vec::new()));
+                if !enabled || targets.is_empty() {
+                    continue;
+                }
+                if let Ok(res) = tokio::task::spawn_blocking(move || {
+                    let r = db::prune_data(days, &targets);
+                    db::record_retention_run(&r);
+                    r
+                })
+                .await
+                {
+                    println!(
+                        "[battery-retention] auto-pruned >{}d ({:?}): {} row(s) removed",
+                        res.days,
+                        res.targets,
+                        res.total_deleted()
+                    );
+                }
+            }
+            _ = shutdown.changed() => {
+                break;
+            }
+        }
+    }
 }
 
 async fn shutdown_signal() {

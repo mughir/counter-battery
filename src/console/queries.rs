@@ -123,6 +123,9 @@ pub(crate) fn compute_stats() -> Value {
         &[],
     );
     let global_mode = gcmd.first().and_then(|r| r.get("mode").cloned()).unwrap_or(Value::Null);
+    let (ret_enabled, ret_days, ret_targets) = db::retention_config();
+    let ret_last_run = setting("retention_last_run", "");
+    let ret_last_result: Value = serde_json::from_str(&setting("retention_last_result", "null")).unwrap_or(Value::Null);
     json!({
         "sessions": sessions.len(),
         "active_5m": active,
@@ -138,6 +141,11 @@ pub(crate) fn compute_stats() -> Value {
         "token_protected": !current_token().is_empty(),
         "llm_custom_text": setting("llm_custom_text", ""),
         "global_mode": global_mode,
+        "retention_enabled": ret_enabled,
+        "retention_days": ret_days,
+        "retention_targets": ret_targets,
+        "retention_last_run": ret_last_run,
+        "retention_last_result": ret_last_result,
     })
 }
 
@@ -545,7 +553,74 @@ pub(crate) fn apply_settings(body: &Value) -> Result<(), String> {
         let s: String = v.as_str().unwrap_or("").chars().take(4000).collect();
         db::kv_set("llm_custom_text", &s);
     }
+    if let Some(v) = obj.get("retention_enabled") {
+        db::kv_set("retention_enabled", as_flag(v));
+    }
+    if let Some(v) = obj.get("retention_days") {
+        let n = match v {
+            Value::Number(num) => num.as_i64(),
+            Value::String(s) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        };
+        match n {
+            Some(d) if db::is_valid_retention_days(d) => {
+                db::kv_set("retention_days", &d.to_string());
+            }
+            _ => return Err("retention_days must be one of 7, 30, 90, 365".to_string()),
+        }
+    }
+    if let Some(v) = obj.get("retention_targets") {
+        let raw_list: Vec<String> = match v {
+            Value::Array(arr) => arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect(),
+            Value::String(s) => s.split(',').map(|x| x.trim().to_string()).collect(),
+            _ => return Err("retention_targets must be an array or comma-separated string".to_string()),
+        };
+        let valid = db::validate_retention_targets(&raw_list)?;
+        db::kv_set("retention_targets", &valid.join(","));
+    }
     Ok(())
+}
+
+pub(crate) fn run_retention(body: &Value) -> Result<Value, String> {
+    let (_enabled, default_days, default_targets) = db::retention_config();
+    let days = match body.get("days") {
+        Some(v) if !v.is_null() => {
+            let n = match v {
+                Value::Number(num) => num.as_i64(),
+                Value::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            };
+            match n {
+                Some(d) if d == 0 || db::is_valid_retention_days(d) => d,
+                _ => return Err("days must be one of 0 (all), 7, 30, 90, 365".to_string()),
+            }
+        }
+        _ => default_days,
+    };
+    let targets = match body.get("targets") {
+        Some(Value::Array(arr)) => {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect();
+            db::validate_retention_targets(&raw)?
+        }
+        Some(Value::String(s)) => {
+            let raw: Vec<String> = s.split(',').map(|x| x.trim().to_string()).collect();
+            db::validate_retention_targets(&raw)?
+        }
+        Some(Value::Null) | None => default_targets,
+        Some(_) => return Err("targets must be an array or comma-separated string".to_string()),
+    };
+    if targets.is_empty() {
+        return Err("select at least one retention target to clean".to_string());
+    }
+    let res = db::prune_data(days, &targets);
+    db::record_retention_run(&res);
+    Ok(res.to_json())
 }
 
 // ------------------------------------------------------------- harvest view

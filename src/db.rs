@@ -582,3 +582,287 @@ pub fn session_json(s: &Session) -> Value {
         "mode": s.mode,
     })
 }
+
+// --- Data retention / auto-cleanup -------------------------------------------
+
+pub const RETENTION_DAYS_OPTIONS: &[i64] = &[7, 30, 90, 365];
+pub const RETENTION_TARGETS_ALL: &[&str] = &[
+    "ssh_noise",
+    "events",
+    "captures_other",
+    "sessions",
+    "ipintel",
+];
+pub const DEFAULT_RETENTION_TARGETS: &str = "ssh_noise,events";
+
+pub fn is_valid_retention_days(days: i64) -> bool {
+    RETENTION_DAYS_OPTIONS.contains(&days)
+}
+
+pub fn validate_retention_targets(targets: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for t in targets {
+        let k = t.trim().to_ascii_lowercase();
+        if k.is_empty() {
+            continue;
+        }
+        if !RETENTION_TARGETS_ALL.contains(&k.as_str()) {
+            return Err(format!(
+                "unknown retention target '{k}' (valid: {})",
+                RETENTION_TARGETS_ALL.join(", ")
+            ));
+        }
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
+pub fn retention_config() -> (bool, i64, Vec<String>) {
+    let enabled = kv_get("retention_enabled", "0") == "1";
+    let days = kv_get("retention_days", "30")
+        .parse::<i64>()
+        .ok()
+        .filter(|d| is_valid_retention_days(*d))
+        .unwrap_or(30);
+    let raw_targets = kv_get("retention_targets", DEFAULT_RETENTION_TARGETS);
+    let targets: Vec<String> = raw_targets
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && RETENTION_TARGETS_ALL.contains(&s.as_str()))
+        .collect();
+    (enabled, days, targets)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RetentionResult {
+    pub days: i64,
+    pub cutoff_ts: f64,
+    pub targets: Vec<String>,
+    pub deleted_events: usize,
+    pub deleted_ssh_noise: usize,
+    pub deleted_captures_other: usize,
+    pub deleted_sessions: usize,
+    pub deleted_ipintel: usize,
+}
+
+impl RetentionResult {
+    pub fn total_deleted(&self) -> usize {
+        self.deleted_events
+            + self.deleted_ssh_noise
+            + self.deleted_captures_other
+            + self.deleted_sessions
+            + self.deleted_ipintel
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "days": self.days,
+            "cutoff_ts": self.cutoff_ts,
+            "targets": self.targets,
+            "deleted": {
+                "events": self.deleted_events,
+                "ssh_noise": self.deleted_ssh_noise,
+                "captures_other": self.deleted_captures_other,
+                "sessions": self.deleted_sessions,
+                "ipintel": self.deleted_ipintel,
+                "total": self.total_deleted(),
+            }
+        })
+    }
+}
+
+/// Delete rows older than `days` for the selected categories. When `days == 0`,
+/// deletes ALL rows for the selected categories regardless of age (manual wipe).
+/// Sessions and ipintel rows are only removed if no remaining events/captures
+/// reference them.
+pub fn prune_data(days: i64, targets: &[String]) -> RetentionResult {
+    let all_time = days == 0;
+    let cutoff = if all_time {
+        0.0
+    } else {
+        now() - (days.max(1) as f64) * 86400.0
+    };
+    let mut res = RetentionResult {
+        days,
+        cutoff_ts: cutoff,
+        targets: targets.to_vec(),
+        ..Default::default()
+    };
+    if targets.is_empty() {
+        return res;
+    }
+    let has = |name: &str| targets.iter().any(|t| t == name);
+    let conn = CONN.lock().unwrap();
+    if has("events") {
+        res.deleted_events = if all_time {
+            conn.execute("DELETE FROM events", []).unwrap_or(0)
+        } else {
+            conn.execute("DELETE FROM events WHERE ts < ?1", params![cutoff])
+                .unwrap_or(0)
+        };
+    }
+    if has("ssh_noise") {
+        res.deleted_ssh_noise = if all_time {
+            conn.execute(
+                "DELETE FROM captures WHERE kind IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                [],
+            )
+            .unwrap_or(0)
+        } else {
+            conn.execute(
+                "DELETE FROM captures WHERE ts < ?1 AND kind IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                params![cutoff],
+            )
+            .unwrap_or(0)
+        };
+    }
+    if has("captures_other") {
+        res.deleted_captures_other = if all_time {
+            conn.execute(
+                "DELETE FROM captures WHERE kind NOT IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                [],
+            )
+            .unwrap_or(0)
+        } else {
+            conn.execute(
+                "DELETE FROM captures WHERE ts < ?1 AND kind NOT IN ('ssh_auth','ssh_pubkey','ssh_connect','ssh_probe')",
+                params![cutoff],
+            )
+            .unwrap_or(0)
+        };
+    }
+    if has("sessions") {
+        res.deleted_sessions = if all_time {
+            conn.execute(
+                "DELETE FROM sessions \
+                 WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = sessions.id) \
+                 AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.session_id = sessions.id)",
+                [],
+            )
+            .unwrap_or(0)
+        } else {
+            conn.execute(
+                "DELETE FROM sessions WHERE last_seen < ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = sessions.id) \
+                 AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.session_id = sessions.id)",
+                params![cutoff],
+            )
+            .unwrap_or(0)
+        };
+    }
+    if has("ipintel") {
+        res.deleted_ipintel = if all_time {
+            conn.execute(
+                "DELETE FROM ipintel \
+                 WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.ip = ipintel.ip)",
+                [],
+            )
+            .unwrap_or(0)
+        } else {
+            conn.execute(
+                "DELETE FROM ipintel WHERE updated < ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.ip = ipintel.ip)",
+                params![cutoff],
+            )
+            .unwrap_or(0)
+        };
+    }
+    res
+}
+
+pub fn record_retention_run(res: &RetentionResult) {
+    kv_set("retention_last_run", &format!("{:.3}", now()));
+    kv_set("retention_last_result", &res.to_json().to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_retention_options() {
+        assert!(is_valid_retention_days(7));
+        assert!(is_valid_retention_days(30));
+        assert!(is_valid_retention_days(90));
+        assert!(is_valid_retention_days(365));
+        assert!(!is_valid_retention_days(1));
+        assert!(!is_valid_retention_days(14));
+
+        assert_eq!(
+            validate_retention_targets(&["ssh_noise".into(), "events".into(), "ssh_noise".into()]).unwrap(),
+            vec!["ssh_noise".to_string(), "events".to_string()]
+        );
+        assert!(validate_retention_targets(&["bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn prune_data_respects_cutoff_and_targets() {
+        init();
+        let old_ts = now() - 40.0 * 86400.0;
+        let fresh_ts = now() - 2.0 * 86400.0;
+        let tag = "retention-unit-test";
+        {
+            let conn = CONN.lock().unwrap();
+            let _ = conn.execute("DELETE FROM captures WHERE session_id=?1", params![tag]);
+            let _ = conn.execute(
+                "INSERT INTO captures(ts, session_id, ip, kind, data_json) VALUES(?1,?2,?2,'ssh_auth','{}')",
+                params![old_ts, tag],
+            );
+            let _ = conn.execute(
+                "INSERT INTO captures(ts, session_id, ip, kind, data_json) VALUES(?1,?2,?2,'ssh_auth','{}')",
+                params![fresh_ts, tag],
+            );
+            let _ = conn.execute(
+                "INSERT INTO captures(ts, session_id, ip, kind, data_json) VALUES(?1,?2,?2,'secret','{}')",
+                params![old_ts, tag],
+            );
+        }
+        let res = prune_data(30, &["ssh_noise".to_string()]);
+        assert!(res.deleted_ssh_noise >= 1);
+        assert_eq!(res.deleted_captures_other, 0);
+        // Fresh ssh_auth and old secret must remain untouched.
+        let conn = CONN.lock().unwrap();
+        let rem_ssh: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM captures WHERE session_id=?1 AND kind='ssh_auth'",
+                params![tag],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rem_sec: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM captures WHERE session_id=?1 AND kind='secret'",
+                params![tag],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rem_ssh, 1);
+        assert_eq!(rem_sec, 1);
+        drop(conn);
+
+        // Manual all-period prune (days=0) deletes remaining fresh ssh_auth too,
+        // while leaving secret captures untouched.
+        let res_all = prune_data(0, &["ssh_noise".to_string()]);
+        assert!(res_all.deleted_ssh_noise >= 1);
+        let conn = CONN.lock().unwrap();
+        let rem_ssh_after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM captures WHERE session_id=?1 AND kind='ssh_auth'",
+                params![tag],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rem_sec_after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM captures WHERE session_id=?1 AND kind='secret'",
+                params![tag],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rem_ssh_after, 0);
+        assert_eq!(rem_sec_after, 1);
+        let _ = conn.execute("DELETE FROM captures WHERE session_id=?1", params![tag]);
+    }
+}

@@ -1180,6 +1180,47 @@ details.guide-fold[open] summary::before{transform:rotate(90deg)}
             <input type="checkbox" id="autoEsc">
             <span>Auto-escalate bots (bait → collect → sabotage → burn)</span>
           </label>
+
+          <div class="cmd-sec">
+            <div class="cmd-label"><span>Data retention (auto-cleanup)</span><span class="ch-meta" id="retStatus">off</span></div>
+            <label class="switch" for="retEnabled">
+              <input type="checkbox" id="retEnabled">
+              <span>Enable scheduled cleanup (runs every 6h)</span>
+            </label>
+            <div class="stage-bar" style="margin-top:8px">
+              <label for="retDays">Auto-delete older than</label>
+              <div class="sel-wrap">
+                <select id="retDays">
+                  <option value="7">&gt; 7 days</option>
+                  <option value="30" selected>&gt; 30 days</option>
+                  <option value="90">&gt; 90 days</option>
+                  <option value="365">&gt; 365 days</option>
+                </select>
+              </div>
+              <button class="fire inline" onclick="saveRetention()">Save auto</button>
+            </div>
+            <div class="stage-bar" style="margin-top:8px">
+              <label for="retCleanDays">Manual clean period</label>
+              <div class="sel-wrap">
+                <select id="retCleanDays">
+                  <option value="0">All time (delete all)</option>
+                  <option value="7">&gt; 7 days</option>
+                  <option value="30" selected>&gt; 30 days</option>
+                  <option value="90">&gt; 90 days</option>
+                  <option value="365">&gt; 365 days</option>
+                </select>
+              </div>
+              <button class="fire inline" style="background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.4);color:#fca5a5" onclick="runRetentionNow()">Clean now</button>
+            </div>
+            <div class="stack" id="retTargets" style="margin-top:8px">
+              <label title="SSH auth, pubkey, connect, and probe noise"><input type="checkbox" value="ssh_noise"> SSH noise (attempts, probes, connects, pubkeys)</label>
+              <label title="Raw HTTP sensor event rows"><input type="checkbox" value="events"> Raw HTTP events</label>
+              <label title="Attributed keys, enrollments, exfil, LLM traffic (opt-in)"><input type="checkbox" value="captures_other"> Other captures (keys, enrollments, exfil)</label>
+              <label title="Sessions with no remaining events or captures"><input type="checkbox" value="sessions"> Orphaned sessions</label>
+              <label title="IP intel rows with no matching session"><input type="checkbox" value="ipintel"> Stale IP intel</label>
+            </div>
+            <div class="modedesc" id="retLastRun" style="margin-top:8px">No cleanup run recorded yet.</div>
+          </div>
         </div>
       </div>
     </div>
@@ -2414,6 +2455,22 @@ async function refresh(){
     if($('stageAfter'))$('stageAfter').value=st.llm_action_after||'terminate';
     if($('notifyHook'))$('notifyHook').value=st.notify_webhook||'';
     if($('modes')&&st.global_mode){$('modes').dataset.mode=st.global_mode;paintModes($('modes'));}
+    if($('retEnabled'))$('retEnabled').checked=!!st.retention_enabled;
+    if($('retDays')&&st.retention_days)$('retDays').value=String(st.retention_days);
+    if($('retTargets')){
+      const active=new Set(Array.isArray(st.retention_targets)?st.retention_targets:['ssh_noise','events']);
+      $('retTargets').querySelectorAll('input[type=checkbox]').forEach(cb=>{cb.checked=active.has(cb.value);});
+    }
+  }
+  if($('retStatus'))$('retStatus').textContent=st.retention_enabled?`on · >${st.retention_days||30}d`:'off';
+  if($('retLastRun')){
+    const lr=st.retention_last_result;
+    if(lr&&lr.deleted){
+      const d=lr.deleted;
+      const when=st.retention_last_run?new Date(parseFloat(st.retention_last_run)*1000).toLocaleString():'—';
+      const periodLabel=lr.days===0?'ALL':`>${lr.days}d`;
+      $('retLastRun').textContent=`Last run (${when}): removed ${d.total||0} rows (ssh_noise=${d.ssh_noise||0}, events=${d.events||0}, other=${d.captures_other||0}, sessions=${d.sessions||0}, ipintel=${d.ipintel||0}) for ${periodLabel}.`;
+    }
   }
   if($('llmModes')){$('llmModes').dataset.mode=st.llm_action||'terminate';paintGw();}
 
@@ -2465,6 +2522,35 @@ async function applyHook(){
   const v=$('notifyHook').value.trim();
   await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notify_webhook:v})});
   toast(v?'Webhook saved':'Webhook cleared');
+}
+function selectedRetentionTargets(){
+  if(!$('retTargets'))return [];
+  return [...$('retTargets').querySelectorAll('input[type=checkbox]:checked')].map(cb=>cb.value);
+}
+async function saveRetention(){
+  const enabled=$('retEnabled').checked;
+  const days=parseInt($('retDays').value,10);
+  const targets=selectedRetentionTargets();
+  try{
+    await j('/fire-control/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({retention_enabled:enabled,retention_days:days,retention_targets:targets})});
+    toast(enabled?`Auto-cleanup saved (>${days}d)`:'Retention settings saved (disabled)');
+    refresh();
+  }catch(e){toast('Failed to save retention: '+(e.message||e),'warn');}
+}
+async function runRetentionNow(){
+  const days=parseInt(($('retCleanDays')||$('retDays')).value,10);
+  const targets=selectedRetentionTargets();
+  if(!targets.length){toast('Select at least one data category to clean','warn');return;}
+  const scopeText=days===0?'ALL rows (all time)':`rows older than ${days} days`;
+  if(!confirm(`Delete ${scopeText} for [${targets.join(', ')}]? This cannot be undone.`))return;
+  try{
+    const r=await j('/fire-control/api/retention/run',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({days,targets})});
+    const total=r?.result?.deleted?.total??0;
+    toast(`Cleanup complete: ${total} row(s) removed`);
+    refresh();
+  }catch(e){toast('Cleanup failed: '+(e.message||e),'warn');}
 }
 async function applyToken(){
   const cur=$('curTok').value,nt=$('newTok').value.trim();

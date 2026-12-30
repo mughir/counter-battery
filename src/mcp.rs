@@ -282,7 +282,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "cb_update_settings",
-            "description": "Update global Fire Control settings: auto_escalate, AI-egress gateway action (llm_action, llm_action_after, llm_stage_rounds, llm_custom_text), and notify_webhook.",
+            "description": "Update global Fire Control settings: auto_escalate, AI-egress gateway action (llm_action, llm_action_after, llm_stage_rounds, llm_custom_text), notify_webhook, and data retention (retention_enabled, retention_days, retention_targets).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -291,11 +291,33 @@ fn tool_defs() -> Value {
                     "llm_action_after": { "type": "string", "enum": ["terminate", "loop", "ok", "404", "burn"] },
                     "llm_stage_rounds": { "type": "integer", "minimum": 1, "maximum": 50 },
                     "llm_custom_text": { "type": "string", "maxLength": 4000 },
-                    "notify_webhook": { "type": "string", "maxLength": 500 }
+                    "notify_webhook": { "type": "string", "maxLength": 500 },
+                    "retention_enabled": { "type": "boolean" },
+                    "retention_days": { "type": "integer", "enum": [7, 30, 90, 365] },
+                    "retention_targets": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["ssh_noise", "events", "captures_other", "sessions", "ipintel"] }
+                    }
                 },
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "cb_prune_data",
+            "description": "Run manual data cleanup immediately, removing rows older than days (0 = all time, 7, 30, 90, or 365) for the selected targets (ssh_noise, events, captures_other, sessions, ipintel).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": { "type": "integer", "enum": [0, 7, 30, 90, 365] },
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["ssh_noise", "events", "captures_other", "sessions", "ipintel"] }
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
         }
     ])
 }
@@ -542,6 +564,14 @@ async fn call_tool(name: &str, args: &Value) -> Value {
             Ok(()) => tool_ok(json!({ "ok": true })),
             Err(msg) => tool_err(msg),
         },
+        "cb_prune_data" => {
+            let payload = args.clone();
+            match tokio::task::spawn_blocking(move || console::run_retention(&payload)).await {
+                Ok(Ok(res)) => tool_ok(json!({ "ok": true, "result": res })),
+                Ok(Err(msg)) => tool_err(msg),
+                Err(e) => tool_err(format!("internal task error: {e}")),
+            }
+        }
         other => tool_err(format!("unknown tool: {other}")),
     }
 }

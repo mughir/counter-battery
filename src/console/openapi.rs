@@ -83,8 +83,9 @@ pub(crate) async fn openapi_spec() -> Response {
             "/fire-control/api/ipintel/{ip}/probe": { "post": { "summary": "Active TCP/HTTP infrastructure sweep on observed attacker IP" } },
             "/fire-control/api/command": { "post": { "summary": "Set global default mode/payloads" } },
             "/fire-control/api/command/bulk": { "post": { "summary": "Escalate/contain multiple session IPs at once" } },
-            "/fire-control/api/settings": { "post": { "summary": "Update auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text" } },
-            "/fire-control/api/settings/token": { "post": { "summary": "Rotate console token live and persist to .env" } }
+            "/fire-control/api/settings": { "post": { "summary": "Update auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text, retention_enabled, retention_days, retention_targets" } },
+            "/fire-control/api/settings/token": { "post": { "summary": "Rotate console token live and persist to .env" } },
+            "/fire-control/api/retention/run": { "post": { "summary": "Manually run data cleanup (days: 0 = all, 7, 30, 90, or 365) for selected categories" } }
         }
     }))
     .into_response()
