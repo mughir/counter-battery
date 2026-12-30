@@ -133,6 +133,9 @@ fn format_sock(host: &str, port: u16) -> String {
 /// Plain-http GET over raw TCP (HTTP/1.0, connection close). No TLS: used only
 /// for ip-api.com, Docker and fingerprint grabs, all of which speak http.
 async fn http_get(host: &str, port: u16, path: &str, dur: Duration) -> Option<HttpResp> {
+    if crate::util::has_crlf(host) || crate::util::has_crlf(path) {
+        return None;
+    }
     let addr = format_sock(host, port);
     let path = path.to_string();
     let host_hdr = if host.contains(':') && !host.starts_with('[') {

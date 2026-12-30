@@ -36,11 +36,15 @@ pub fn load_dotenv() {
     }
 }
 
-/// Upsert KEY=VALUE into the project-root `.env` (used by the console's live
-/// token change — persists across restarts without a shell). Mirrors Python
-/// `config.set_env_file_value`.
-pub fn set_env_file_value(key: &str, value: &str) {
-    let path = root().join(".env");
+/// Upsert KEY=VALUE into the project-root `.env` atomically (used by the
+/// console's live token change — persists across restarts without a shell).
+/// Rejects keys/values containing newlines to prevent `.env` injection.
+pub fn set_env_file_value(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty() || key.contains(['\r', '\n', '=']) || value.contains(['\r', '\n']) {
+        return Err("invalid .env key or value".to_string());
+    }
+    let dir = root();
+    let path = dir.join(".env");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let prefix = format!("{key}=");
     let mut out: Vec<String> = Vec::new();
@@ -59,7 +63,14 @@ pub fn set_env_file_value(key: &str, value: &str) {
         }
         out.push(format!("{key}={value}"));
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    let content = out.join("\n") + "\n";
+    let tmp = dir.join(format!(".env.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, content.as_bytes()).map_err(|e| format!("write temp .env: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("replace .env: {e}"));
+    }
+    Ok(())
 }
 
 fn env_str(key: &str, default: &str) -> String {

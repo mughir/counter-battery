@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS commands (
     custom_text TEXT,
     active INTEGER DEFAULT 1
 );
+CREATE INDEX IF NOT EXISTS idx_commands_active ON commands(active, session_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 
 CREATE TABLE IF NOT EXISTS kv (
     k TEXT PRIMARY KEY,
@@ -88,6 +90,10 @@ static CONN: Lazy<Mutex<Connection>> = Lazy::new(|| {
         let _ = std::fs::create_dir_all(parent);
     }
     let conn = Connection::open(&CONFIG.db_path).expect("open sqlite db");
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
+    )
+    .expect("configure sqlite pragmas");
     conn.execute_batch(SCHEMA).expect("init schema");
     Mutex::new(conn)
 });
@@ -323,7 +329,10 @@ pub fn query_json(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<Value> {
     let conn = CONN.lock().unwrap();
     let mut stmt = match conn.prepare(sql) {
         Ok(s) => s,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            eprintln!("[db] prepare failed: {e}");
+            return Vec::new();
+        }
     };
     let cols: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
     let rows = stmt.query_map(params, |row| {
@@ -346,7 +355,10 @@ pub fn query_json(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<Value> {
     });
     match rows {
         Ok(it) => it.filter_map(|r| r.ok()).collect(),
-        Err(_) => Vec::new(),
+        Err(e) => {
+            eprintln!("[db] query failed: {e}");
+            Vec::new()
+        }
     }
 }
 

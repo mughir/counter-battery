@@ -1447,9 +1447,16 @@ fn serve_tool_binary(ip: &str, artifact: &str, fname: &str) -> Response {
     let pin = format!("toolpin:{ip}:{fname}");
     let stored = db::kv_get(&pin, "");
     let data = if !stored.is_empty() {
-        match B64.decode(&stored) {
-            Ok(b) => b,
-            Err(_) => {
+        // Content-addressed reference (new format) avoids storing duplicate
+        // multi-MB binaries per IP; legacy raw base64 entries still work.
+        let encoded = if let Some(blob_key) = stored.strip_prefix("ref:") {
+            db::kv_get(blob_key, "")
+        } else {
+            stored
+        };
+        match B64.decode(&encoded) {
+            Ok(b) if !b.is_empty() => b,
+            _ => {
                 return html_status(
                     500,
                     error_page(500, "Tools", "Pinned artifact corrupt"),
@@ -1464,7 +1471,13 @@ fn serve_tool_binary(ip: &str, artifact: &str, fname: &str) -> Response {
         let path = dir.join(fname);
         match std::fs::read(&path) {
             Ok(bytes) => {
-                db::kv_set(&pin, &B64.encode(&bytes));
+                let encoded = B64.encode(&bytes);
+                let digest = sha1_hex(&encoded);
+                let blob_key = format!("toolblob:{fname}:{}", &digest[..16]);
+                if db::kv_get(&blob_key, "").is_empty() {
+                    db::kv_set(&blob_key, &encoded);
+                }
+                db::kv_set(&pin, &format!("ref:{blob_key}"));
                 bytes
             }
             Err(_) => {

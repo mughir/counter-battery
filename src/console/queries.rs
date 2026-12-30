@@ -1,65 +1,15 @@
-//! Fire Control — the defender console (REST API + MCP + static UI).
-//!
-//! A token-gated (optional, lab-mode open) dashboard, REST API, OpenAPI spec,
-//! and Streamable HTTP MCP server, served on its OWN loopback listener
-//! (`CONSOLE_BIND:CONSOLE_PORT`, default 127.0.0.1:9090) so the attacker-facing
-//! bait port never exposes it.
-//!
-//! Auth accepts any of:
-//!   - `Authorization: Bearer <token>`
-//!   - `X-Console-Token: <token>`
-//!   - `?token=<token>` query string
-//!   - `cb_token=<token>` cookie
-//!
-//! Endpoints (all under `/fire-control`):
-//!   GET  /fire-control                        dashboard UI (`assets/console.html`)
-//!   POST /fire-control/mcp                    MCP Streamable HTTP (JSON-RPC 2.0)
-//!   GET  /fire-control/api/health             liveness + MCP discovery
-//!   GET  /fire-control/api/openapi.json       OpenAPI 3.1 spec for AI agents
-//!   GET  /fire-control/api/agent-manifest.json blue-team agent discovery manifest
-//!   GET  /fire-control/api/stats              live counters
-//!   GET  /fire-control/api/sessions           attacker sessions + verdicts + ladder
-//!   GET  /fire-control/api/sessions/:sid      detail: events + captures + ladder
-//!   POST /fire-control/api/sessions/:sid/command  escalate mode / stack payloads
-//!   GET  /fire-control/api/operators          identity-first operator cards + noise
-//!   GET  /fire-control/api/dossier/:sid       attribution dossier + abuse report
-//!   GET  /fire-control/api/campaigns          cross-IP campaign identities
-//!   POST /fire-control/api/command            global default command
-//!   POST /fire-control/api/command/bulk       escalate many sessions at once
-//!   GET  /fire-control/api/captures           capture ledger
-//!   GET  /fire-control/api/payloads           payload catalog
-//!   GET  /fire-control/api/meta               mode + payload explanations
-//!   GET  /fire-control/api/harvest            identity-grouped harvest + noise table
-//!   POST /fire-control/api/settings           auto_escalate, llm_action, webhook
-//!   POST /fire-control/api/settings/token     change console token live
-//!   GET  /fire-control/api/events             raw event rows
-//!   GET  /fire-control/api/ipintel/:ip        attacker-infra intel
-//!   POST /fire-control/api/ipintel/:ip/probe  defender-triggered TCP/HTTP sweep
+//! Shared Fire Control compute layer backing both REST handlers and MCP tools.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::net::SocketAddr;
-use std::sync::{Mutex, RwLock};
+use std::sync::Mutex;
 
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, Request};
-use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use crate::config::CONFIG;
-use crate::{db, fingerprint, identity, ipintel, mcp, payloads, program, secrets};
+use crate::{db, fingerprint, identity, ipintel, payloads, program, secrets};
 
-/// The console token can be changed live; seeded from config at first use.
-static LIVE_TOKEN: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(CONFIG.console_token.clone()));
-
-fn current_token() -> String {
-    LIVE_TOKEN.read().unwrap().clone()
-}
+use super::auth::current_token;
 
 /// Short-TTL cache for SQL-aggregated SSH background-noise queries so frequent
 /// harvest polling never rescans a huge captures table.
@@ -76,93 +26,6 @@ static NOISE_CACHE: Lazy<Mutex<NoiseCache>> = Lazy::new(|| {
     })
 });
 
-// ------------------------------------------------------------------- auth
-
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let part = part.trim();
-        if let Some(v) = part.strip_prefix(&format!("{name}=")) {
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
-    if raw.len() > 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
-        Some(raw[7..].trim())
-    } else {
-        None
-    }
-}
-
-fn ct_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let mut diff = ab.len() ^ bb.len();
-    let len = ab.len().min(bb.len());
-    for i in 0..len {
-        diff |= (ab[i] ^ bb[i]) as usize;
-    }
-    diff == 0
-}
-
-fn ip_allowed(ip: &str, allowed: &[&str]) -> bool {
-    allowed.iter().any(|a| {
-        ip == *a || ((a.ends_with('.') || a.ends_with(':')) && ip.starts_with(*a))
-    })
-}
-
-/// Token via `Authorization: Bearer`, `X-Console-Token`, `?token=`, or
-/// `cb_token` cookie. With `CB_CONSOLE_TOKEN` empty, console is open on its
-/// own (loopback) listener.
-fn authed(headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
-    let tok = current_token();
-    if tok.is_empty() {
-        return true;
-    }
-    if let Some(b) = bearer_token(headers) {
-        if ct_eq(b, &tok) {
-            return true;
-        }
-    }
-    if let Some(qt) = q.get("token") {
-        if ct_eq(qt, &tok) {
-            return true;
-        }
-    }
-    if let Some(xt) = headers.get("x-console-token").and_then(|v| v.to_str().ok()) {
-        if ct_eq(xt, &tok) {
-            return true;
-        }
-    }
-    if let Some(ct) = cookie_value(headers, "cb_token") {
-        if ct_eq(&ct, &tok) {
-            return true;
-        }
-    }
-    false
-}
-
-fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({"detail": "bad token"}))).into_response()
-}
-
-fn bad_request(detail: impl Into<String>) -> Response {
-    (StatusCode::BAD_REQUEST, Json(json!({"detail": detail.into()}))).into_response()
-}
-
-macro_rules! require_auth {
-    ($headers:expr, $q:expr) => {
-        if !authed(&$headers, &$q) {
-            return unauthorized();
-        }
-    };
-}
-
-// ------------------------------------------------------- small JSON helpers
 
 fn fps_of(row: &Value) -> Map<String, Value> {
     row.get("fingerprints_json")
@@ -178,10 +41,6 @@ fn pick(row: &Value, keys: &[&str]) -> Map<String, Value> {
         o.insert((*k).to_string(), row.get(*k).cloned().unwrap_or(Value::Null));
     }
     o
-}
-
-fn body_json(body: &Bytes) -> Value {
-    serde_json::from_slice(body).unwrap_or(Value::Null)
 }
 
 fn gs(data: &Value, key: &str) -> String {
@@ -233,7 +92,7 @@ fn normalize_command(body: &Value) -> Result<(String, String, String), String> {
 // ------------------------------------------- shared compute layer (REST + MCP)
 
 pub(crate) fn compute_stats() -> Value {
-    let sessions = db::query_json("SELECT * FROM sessions ORDER BY last_seen DESC", &[]);
+    let sessions = db::query_json("SELECT last_seen, fingerprints_json FROM sessions", &[]);
     let caps = db::query_json("SELECT kind, COUNT(*) n FROM captures GROUP BY kind", &[]);
     let now = db::now();
     let active = sessions
@@ -676,8 +535,11 @@ pub(crate) fn apply_settings(body: &Value) -> Result<(), String> {
         }
     }
     if let Some(v) = obj.get("notify_webhook") {
-        let s: String = v.as_str().unwrap_or("").chars().take(500).collect();
-        db::kv_set("notify_webhook", s.trim());
+        let s: String = v.as_str().unwrap_or("").trim().chars().take(500).collect();
+        if !s.is_empty() && !s.starts_with("http://") {
+            return Err("notify_webhook must be empty or start with http://".to_string());
+        }
+        db::kv_set("notify_webhook", &s);
     }
     if let Some(v) = obj.get("llm_custom_text") {
         let s: String = v.as_str().unwrap_or("").chars().take(4000).collect();
@@ -691,18 +553,7 @@ pub(crate) fn apply_settings(body: &Value) -> Result<(), String> {
 static URL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"https?://[^\s"'<>\\)]+"#).unwrap());
 
 fn url_host(u: &str) -> String {
-    let after = match u.split_once("://") {
-        Some((_, a)) => a,
-        None => return String::new(),
-    };
-    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    let h = if let Some(rest) = hostport.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        hostport.split(':').next().unwrap_or("")
-    };
-    h.to_lowercase()
+    crate::util::extract_url_host(u).unwrap_or_default()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1492,7 +1343,9 @@ pub(crate) fn compute_harvest(
             .unwrap_or(json!({}));
 
             let like = format!("%{nq}%");
-            let nlim_plus = nlim + 1;
+            // Over-fetch so subtracting agent_cred_pairs and dropping adj <= 0
+            // rows still yields full, accurately paginated pages.
+            let fetch_limit = (noff + nlim + agent_cred_pairs.len() as i64 + 1).clamp(1, 2000);
             let raw_groups = db::query_json(
                 "SELECT ip, username, client, attempts, first_seen, last_seen FROM (\
                  SELECT ip, COALESCE(json_extract(data_json,'$.username'),'') AS username, \
@@ -1500,20 +1353,23 @@ pub(crate) fn compute_harvest(
                  COUNT(*) AS attempts, MIN(ts) AS first_seen, MAX(ts) AS last_seen \
                  FROM captures WHERE kind='ssh_auth' GROUP BY ip, username, client) \
                  WHERE (?1='' OR ip LIKE ?2 OR username LIKE ?2 OR client LIKE ?2) \
-                 ORDER BY attempts DESC, last_seen DESC LIMIT ?3 OFFSET ?4",
-                &[&nq, &like, &nlim_plus, &noff],
+                 ORDER BY attempts DESC, last_seen DESC LIMIT ?3",
+                &[&nq, &like, &fetch_limit],
             );
-            let has_more = raw_groups.len() > nlim as usize;
-            let mut noise_groups = Vec::new();
-            for g in raw_groups.into_iter().take(nlim as usize) {
+            let mut filtered_groups = Vec::new();
+            for g in raw_groups {
                 let k = (gs(&g, "ip"), gs(&g, "username"), gs(&g, "client"));
                 let adj = g.get("attempts").and_then(Value::as_i64).unwrap_or(0) - agent_cred_pairs.get(&k).copied().unwrap_or(0);
                 if adj > 0 {
                     let mut obj = g.as_object().cloned().unwrap_or_default();
                     obj.insert("attempts".into(), json!(adj));
-                    noise_groups.push(Value::Object(obj));
+                    filtered_groups.push(Value::Object(obj));
                 }
             }
+            let skip = noff as usize;
+            let take = nlim as usize;
+            let has_more = filtered_groups.len() > skip.saturating_add(take);
+            let noise_groups: Vec<Value> = filtered_groups.into_iter().skip(skip).take(take).collect();
             let mut samples = Vec::new();
             for r in db::query_json(
                 "SELECT ts, session_id, ip, data_json FROM captures WHERE kind='ssh_auth' ORDER BY id DESC LIMIT 60",
@@ -1674,10 +1530,18 @@ pub(crate) fn compute_harvest(
 
     let mut who = Map::new();
     for (sid, info) in &camp_info {
+        let cid = info.get("campaign").and_then(Value::as_str).unwrap_or("");
+        let handle = camp_by_id
+            .get(cid)
+            .and_then(|c| c.get("handles"))
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
         who.insert(
             sid.clone(),
             json!({
-                "handle": info.get("handle").and_then(Value::as_str).unwrap_or(""),
+                "handle": handle,
                 "label": info.get("label").and_then(Value::as_str).unwrap_or(""),
             }),
         );
@@ -1718,362 +1582,14 @@ pub(crate) fn compute_harvest(
     })
 }
 
-// ----------------------------------------------------------------- HTTP routes
-
-async fn health() -> Response {
-    Json(json!({
-        "ok": true,
-        "service": mcp::SERVER_NAME,
-        "version": mcp::SERVER_VERSION,
-        "token_protected": !current_token().is_empty(),
-        "mcp_endpoint": "/fire-control/mcp",
-        "openapi": "/fire-control/api/openapi.json",
-    }))
-    .into_response()
-}
-
-async fn agent_manifest() -> Response {
-    Json(json!({
-        "name": "Counter Battery Fire Control",
-        "id": "counterbattery-firecontrol",
-        "version": mcp::SERVER_VERSION,
-        "description": "Defensive honeypot command & intel API for AI defender agents (SOC triage, identity-first campaign correlation, attribution dossiers, and dynamic containment).",
-        "auth": {
-            "optional_in_loopback_mode": true,
-            "methods": ["Authorization: Bearer <token>", "X-Console-Token: <token>", "?token=<token>", "Cookie: cb_token=<token>"]
-        },
-        "mcp": {
-            "protocol_version": mcp::PROTOCOL_VERSION,
-            "http_endpoint": "/fire-control/mcp",
-            "stdio_command": "counterbattery mcp"
-        },
-        "openapi": "/fire-control/api/openapi.json",
-        "recommended_workflow": [
-            "GET /fire-control/api/stats (or MCP cb_status)",
-            "GET /fire-control/api/operators (or MCP cb_list_operators)",
-            "GET /fire-control/api/dossier/{sid} (or MCP cb_get_dossier)",
-            "GET /fire-control/api/harvest?filt=keys (or MCP cb_get_harvest)",
-            "POST /fire-control/api/sessions/{sid}/command (or MCP cb_command_session)"
-        ]
-    }))
-    .into_response()
-}
-
-async fn openapi_spec() -> Response {
-    Json(json!({
-        "openapi": "3.1.0",
-        "info": {
-            "title": "Counter Battery Fire Control API",
-            "version": mcp::SERVER_VERSION,
-            "description": "Defender-only console API for triage, attribution, harvest pagination, IP intel, and containment modes. Never exposed on the attacker-facing bait port."
-        },
-        "servers": [{ "url": format!("http://{}:{}", CONFIG.console_bind, CONFIG.console_port) }],
-        "components": {
-            "securitySchemes": {
-                "BearerAuth": { "type": "http", "scheme": "bearer" },
-                "HeaderToken": { "type": "apiKey", "in": "header", "name": "X-Console-Token" }
-            }
-        },
-        "security": [{ "BearerAuth": [] }, { "HeaderToken": [] }],
-        "paths": {
-            "/fire-control/mcp": { "post": { "summary": "MCP Streamable HTTP endpoint (JSON-RPC 2.0, 2025-06-18)", "operationId": "mcp" } },
-            "/fire-control/api/health": { "get": { "summary": "Health and capability discovery", "security": [] } },
-            "/fire-control/api/stats": { "get": { "summary": "Live counters and global settings" } },
-            "/fire-control/api/operators": { "get": { "summary": "Identity-first operator triage with background SSH noise separated" } },
-            "/fire-control/api/sessions": { "get": { "summary": "Recent attacker sessions with verdicts, ladder, and campaign" } },
-            "/fire-control/api/sessions/{sid}": { "get": { "summary": "Session detail: events, captures, and kill-chain ladder" } },
-            "/fire-control/api/sessions/{sid}/command": { "post": { "summary": "Set mode / payload stack / custom text for one session" } },
-            "/fire-control/api/dossier/{sid}": { "get": { "summary": "Attribution dossier + formatted abuse_report" } },
-            "/fire-control/api/campaigns": { "get": { "summary": "Cross-IP campaign identities" } },
-            "/fire-control/api/harvest": { "get": { "summary": "Server-filtered/paginated identities (?q=&filt=&hours=&limit=&offset=) and SQL-aggregated SSH noise (?noise_q=&noise_limit=&noise_offset=)" } },
-            "/fire-control/api/captures": { "get": { "summary": "Capture ledger (?kind=&session_id=&limit=)" } },
-            "/fire-control/api/events": { "get": { "summary": "Raw HTTP events (?sid=&limit=)" } },
-            "/fire-control/api/payloads": { "get": { "summary": "Payload catalog" } },
-            "/fire-control/api/meta": { "get": { "summary": "Mode explanations and payload catalog" } },
-            "/fire-control/api/ipintel/{ip}": { "get": { "summary": "Passive IP intel + real-IP leads" } },
-            "/fire-control/api/ipintel/{ip}/probe": { "post": { "summary": "Active TCP/HTTP infrastructure sweep on observed attacker IP" } },
-            "/fire-control/api/command": { "post": { "summary": "Set global default mode/payloads" } },
-            "/fire-control/api/command/bulk": { "post": { "summary": "Escalate/contain multiple session IPs at once" } },
-            "/fire-control/api/settings": { "post": { "summary": "Update auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text" } },
-            "/fire-control/api/settings/token": { "post": { "summary": "Rotate console token live and persist to .env" } }
-        }
-    }))
-    .into_response()
-}
-
-async fn mcp_http(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    require_auth!(headers, q);
-    mcp::handle_http(&body).await
-}
-
-async fn stats(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    Json(compute_stats()).into_response()
-}
-
-async fn sessions(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    Json(compute_sessions()).into_response()
-}
-
-async fn operators(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    Json(compute_operators()).into_response()
-}
-
-async fn dossier(
-    Path(sid): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    require_auth!(headers, q);
-    Json(compute_dossier(&sid)).into_response()
-}
-
-async fn campaigns(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    let rows = identity::campaigns(100);
-    let multi = rows
-        .iter()
-        .filter(|c| c.get("multi_ip").and_then(Value::as_bool).unwrap_or(false))
-        .count();
-    Json(json!({ "campaigns": rows, "multi_ip": multi })).into_response()
-}
-
-async fn session_detail(
-    Path(sid): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    require_auth!(headers, q);
-    Json(compute_session_detail(&sid, 200, 100)).into_response()
-}
-
-async fn session_command(
-    Path(sid): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    require_auth!(headers, q);
-    match apply_session_command(&sid, &body_json(&body)) {
-        Ok(cid) => Json(json!({ "ok": true, "command_id": cid })).into_response(),
-        Err(msg) => bad_request(msg),
-    }
-}
-
-async fn global_command(
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    require_auth!(headers, q);
-    match apply_session_command("", &body_json(&body)) {
-        Ok(cid) => Json(json!({ "ok": true, "command_id": cid })).into_response(),
-        Err(msg) => bad_request(msg),
-    }
-}
-
-async fn bulk_command(
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    require_auth!(headers, q);
-    match apply_bulk_command(&body_json(&body)) {
-        Ok(applied) => Json(json!({ "ok": true, "applied": applied })).into_response(),
-        Err(msg) => bad_request(msg),
-    }
-}
-
-async fn captures(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    let kind = q.get("kind").map(String::as_str).unwrap_or("");
-    let sid = q.get("session_id").map(String::as_str).unwrap_or("");
-    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(300);
-    Json(compute_captures(kind, sid, limit)).into_response()
-}
-
-async fn payloads_list(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    let out: Vec<Value> = payloads::CATALOG
-        .iter()
-        .map(|p| json!({ "pid": p.pid, "name": p.name, "mode": p.mode, "desc": p.desc }))
-        .collect();
-    Json(out).into_response()
-}
-
-async fn meta(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    Json(compute_meta()).into_response()
-}
-
-async fn harvest(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    let search = q.get("q").map(String::as_str).unwrap_or("");
-    let filt = q.get("filt").map(String::as_str).unwrap_or("");
-    let hours: i64 = q.get("hours").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let limit: i64 = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(40);
-    let offset: i64 = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let noise_q = q.get("noise_q").map(String::as_str).unwrap_or("");
-    let noise_limit: i64 = q.get("noise_limit").and_then(|s| s.parse().ok()).unwrap_or(40);
-    let noise_offset: i64 = q.get("noise_offset").and_then(|s| s.parse().ok()).unwrap_or(0);
-    Json(compute_harvest(search, filt, hours, limit, offset, noise_q, noise_limit, noise_offset)).into_response()
-}
-
-async fn settings(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    require_auth!(headers, q);
-    match apply_settings(&body_json(&body)) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(msg) => bad_request(msg),
-    }
-}
-
-async fn change_token(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    require_auth!(headers, q);
-    let body = body_json(&body);
-    let current = gs(&body, "current_token");
-    let new = gs(&body, "new_token");
-    let new = new.trim();
-    let live = current_token();
-    let ok_current = (live.is_empty() && current.is_empty()) || current == live;
-    if !ok_current {
-        return (StatusCode::FORBIDDEN, Json(json!({"detail": "current token does not match"}))).into_response();
-    }
-    if new.chars().count() < 8 {
-        return bad_request("new token must be at least 8 characters");
-    }
-    if new.chars().any(|c| "\r\n \"'&".contains(c)) {
-        return bad_request("new token contains forbidden characters");
-    }
-    *LIVE_TOKEN.write().unwrap() = new.to_string();
-    crate::config::set_env_file_value("CB_CONSOLE_TOKEN", new);
-    Json(json!({
-        "ok": true,
-        "protected": true,
-        "note": "applied immediately and persisted to .env; update any bookmarked ?token= URLs",
-    }))
-    .into_response()
-}
-
-async fn events(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    require_auth!(headers, q);
-    let sid = q.get("sid").map(String::as_str).unwrap_or("");
-    let limit: i64 = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100);
-    Json(compute_events(sid, limit)).into_response()
-}
-
-async fn ip_intel(
-    Path(ip): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    require_auth!(headers, q);
-    Json(ipintel::get_intel(&ip)).into_response()
-}
-
-async fn ip_probe(
-    Path(ip): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    require_auth!(headers, q);
-    Json(ipintel::probe(&ip).await).into_response()
-}
-
-async fn dashboard() -> Html<&'static str> {
-    Html(include_str!("../assets/console.html"))
-}
-
-async fn root_redirect() -> Response {
-    (StatusCode::FOUND, [(axum::http::header::LOCATION, "/fire-control")]).into_response()
-}
-
-// -------------------------------------------------------- allowlist + launch
-
-async fn allowlist(ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
-    let allowed: Vec<&str> = CONFIG.console_allow.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if !allowed.is_empty() {
-        let ip = addr.ip().to_string();
-        if !ip_allowed(&ip, &allowed) {
-            return (StatusCode::NOT_FOUND, Json(json!({ "detail": "not found" }))).into_response();
-        }
-    }
-    next.run(req).await
-}
-
-fn router() -> Router {
-    Router::new()
-        .route("/", get(root_redirect))
-        .route("/fire-control", get(dashboard))
-        .route("/fire-control/mcp", post(mcp_http))
-        .route("/fire-control/api/health", get(health))
-        .route("/fire-control/api/agent-manifest.json", get(agent_manifest))
-        .route("/fire-control/api/openapi.json", get(openapi_spec))
-        .route("/fire-control/api/stats", get(stats))
-        .route("/fire-control/api/sessions", get(sessions))
-        .route("/fire-control/api/operators", get(operators))
-        .route("/fire-control/api/dossier/:sid", get(dossier))
-        .route("/fire-control/api/campaigns", get(campaigns))
-        .route("/fire-control/api/sessions/:sid", get(session_detail))
-        .route("/fire-control/api/sessions/:sid/command", post(session_command))
-        .route("/fire-control/api/command", post(global_command))
-        .route("/fire-control/api/command/bulk", post(bulk_command))
-        .route("/fire-control/api/captures", get(captures))
-        .route("/fire-control/api/payloads", get(payloads_list))
-        .route("/fire-control/api/meta", get(meta))
-        .route("/fire-control/api/harvest", get(harvest))
-        .route("/fire-control/api/settings", post(settings))
-        .route("/fire-control/api/settings/token", post(change_token))
-        .route("/fire-control/api/events", get(events))
-        .route("/fire-control/api/ipintel/:ip", get(ip_intel))
-        .route("/fire-control/api/ipintel/:ip/probe", post(ip_probe))
-        .layer(middleware::from_fn(allowlist))
-}
-
-pub async fn start() {
-    let addr: SocketAddr = match format!("{}:{}", CONFIG.console_bind, CONFIG.console_port).parse() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("[battery] console bind address invalid: {e}");
-            return;
-        }
-    };
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("[battery] console bind {addr} failed: {e}");
-            return;
-        }
-    };
-    println!(
-        "[battery] console → http://{}:{}/fire-control{}  (MCP: /fire-control/mcp)",
-        CONFIG.console_bind,
-        CONFIG.console_port,
-        if current_token().is_empty() { "  (open — loopback only)" } else { "  (token-protected)" }
-    );
-    let app = router().into_make_service_with_connect_info::<SocketAddr>();
-    if let Err(e) = axum::serve(listener, app).await {
-        eprintln!("[battery] console server error: {e}");
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn allowlist_and_ct_eq_behave_safely() {
-        let allowed = ["10.0.0.1", "192.168.1.", "::1"];
-        assert!(ip_allowed("10.0.0.1", &allowed));
-        assert!(!ip_allowed("10.0.0.10", &allowed));
-        assert!(ip_allowed("192.168.1.42", &allowed));
-        assert!(!ip_allowed("192.168.2.42", &allowed));
-        assert!(ip_allowed("::1", &allowed));
-        assert!(!ip_allowed("::10", &allowed));
-
-        assert!(ct_eq("secret-token-123", "secret-token-123"));
-        assert!(!ct_eq("secret-token-123", "secret-token-124"));
-        assert!(!ct_eq("secret", "secret-token-123"));
+    fn apply_settings_validates_notify_webhook() {
+        assert!(apply_settings(&json!({ "notify_webhook": "https://example.com/hook" })).is_err());
+        assert!(apply_settings(&json!({ "notify_webhook": "ftp://example.com" })).is_err());
     }
 }

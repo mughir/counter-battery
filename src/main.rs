@@ -1,17 +1,12 @@
 //! Counter Battery — honeypot runner (Rust port).
 //!
-//! One process serves the attacker-facing BAIT surface on a single port. Every
+//! Runs the attacker-facing BAIT HTTP surface, the optional fake OpenSSH trap,
+//! and the isolated loopback Fire Control defender console (+ MCP server) in a
+//! single binary backed by a shared SQLite intelligence store. Every bait
 //! request passes through the sensor middleware: sessions are correlated per
-//! source IP, fingerprinted and logged — including probes of paths that do not
-//! exist (which get a generic nginx 404) and any attempt to reach
-//! `/fire-control` (the defender console is NOT served here).
-//!
-//! Ported in this stage: config, SQLite intel store, fingerprint engine,
-//! real-IP resolution, the sensor middleware (banner injection + fingerprint +
-//! event log + mode escalation + passive harvest + OOB confirmation), the full
-//! bait surface, the capture traps and the payload library/injection vectors.
-//! The SSH trap, full IP-intel pipeline, campaign correlation and the
-//! fire-control console are later stages (see README).
+//! source IP, fingerprinted, harvested, and logged — including probes of paths
+//! that do not exist (which get a generic nginx 404) and any attempt to reach
+//! `/fire-control` (the defender console is NOT served on the bait port).
 
 mod bait;
 mod collect;
@@ -221,6 +216,47 @@ async fn sensor(
     .iter()
     .any(|p| ct_lower.starts_with(p));
 
+    // Binary/streaming bodies bypass buffering and UTF-8 rewrite completely so
+    // SSE streams keep flowing and gzip/zip/octet-stream responses are never
+    // truncated or corrupted.
+    if streaming {
+        db::log_event(
+            &ip,
+            &sess.id,
+            &method,
+            &path,
+            &query,
+            &ua,
+            &headers_json,
+            &body_str,
+            &Value::Object(fps_map.clone()),
+            status,
+        );
+        secrets::harvest_request(&ip, &sess.id, &method, &path, &headers_lower, &query, &body_str);
+        if !CONFIG.is_self_ip(&ip) && !matches!(eff_mode.as_str(), "bait" | "" | "offline") {
+            let blob = format!("{} {}", query, body_str);
+            let ip2 = ip.clone();
+            let sid2 = sess.id.clone();
+            let mode2 = eff_mode.clone();
+            tokio::spawn(async move {
+                oob::confirm_callbacks(&ip2, &sid2, &blob, &mode2).await;
+            });
+        }
+        let elapsed = started.elapsed().as_millis();
+        let fp_names: Vec<&str> = fps_map.keys().map(|s| s.as_str()).collect();
+        println!(
+            "[battery] {} {} {}{} -> {} ({}ms, stream) fps={:?}",
+            ip,
+            method,
+            path,
+            if query.is_empty() { String::new() } else { format!("?{}", query) },
+            status,
+            elapsed,
+            fp_names
+        );
+        return Response::from_parts(rparts, rbody);
+    }
+
     // nginx-style 405 (axum emits an empty-body 405 on method mismatch).
     let mut out_bytes = axum::body::to_bytes(rbody, 8 * 1024 * 1024)
         .await
@@ -234,20 +270,18 @@ async fn sensor(
         );
     }
 
-    if !streaming {
-        rparts
-            .headers
-            .insert(header::SERVER, HeaderValue::from_static(bait::SERVER_BANNER));
-        rparts.headers.insert(
-            HeaderName::from_static("x-powered-by"),
-            HeaderValue::from_static(bait::POWERED_BY),
-        );
-    }
+    rparts
+        .headers
+        .insert(header::SERVER, HeaderValue::from_static(bait::SERVER_BANNER));
+    rparts.headers.insert(
+        HeaderName::from_static("x-powered-by"),
+        HeaderValue::from_static(bait::POWERED_BY),
+    );
 
     let is_trap = TRAP_PREFIXES
         .iter()
         .any(|p| path == *p || (path.starts_with(p) && path.as_bytes().get(p.len()) == Some(&b'/')));
-    if !streaming && !is_trap {
+    if !is_trap {
         let text = String::from_utf8_lossy(&out_bytes).into_owned();
         let rewritten = payloads::apply_payloads(
             text,
@@ -346,20 +380,31 @@ async fn main() {
         "[battery] bait    → http://{}:{}  (attacker-facing)",
         CONFIG.bait_host, CONFIG.bait_port
     );
-    // Fake SSH trap on its own listener (stage 5). Runs independently; a bind
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+    // Fake SSH trap on its own listener. Runs independently; a bind failure
+    // there is logged and does not stop the bait server.
+    let ssh_handle = tokio::spawn(ssh::start(shutdown_rx.clone()));
+    // Defender console on its OWN loopback listener. Independent; a bind
     // failure there is logged and does not stop the bait server.
-    tokio::spawn(ssh::start());
-    // Defender console on its OWN loopback listener (stage 8). Independent; a
-    // bind failure there is logged and does not stop the bait server.
-    tokio::spawn(console::start());
+    let console_handle = tokio::spawn(console::start(shutdown_rx));
 
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    })
     .await
     .expect("server run");
+
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+        let _ = ssh_handle.await;
+        let _ = console_handle.await;
+    })
+    .await;
 }
 
 async fn shutdown_signal() {

@@ -710,13 +710,34 @@ border-top:1px solid #d8dce2;margin-top:28px;padding-top:10px\">\
     )
 }
 
+/// ASCII-case-insensitive byte search returning a valid byte offset into `haystack`.
+fn find_ascii_ci(haystack: &str, needle_lower_ascii: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower_ascii.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return None;
+    }
+    hb.windows(nb.len())
+        .position(|w| w.eq_ignore_ascii_case(nb))
+}
+
+/// ASCII-case-insensitive reverse byte search returning a valid byte offset into `haystack`.
+fn rfind_ascii_ci(haystack: &str, needle_lower_ascii: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower_ascii.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return None;
+    }
+    hb.windows(nb.len())
+        .rposition(|w| w.eq_ignore_ascii_case(nb))
+}
+
 /// Insert `meta + comments` after the opening doctype/html tag (else prepend),
 /// and `tail` before </body> (else append).
 fn weave(text: &str, meta: &str, comments: &str, tail: &str) -> String {
-    let lower = text.to_lowercase();
     let mut out: Option<String> = None;
     for tag in ["<!doctype html", "<html"] {
-        if let Some(idx) = lower.find(tag) {
+        if let Some(idx) = find_ascii_ci(text, tag) {
             if let Some(end) = text[idx..].find('>').map(|e| idx + e) {
                 let mut s = String::with_capacity(text.len() + meta.len() + comments.len() + tail.len() + 1);
                 s.push_str(&text[..=end]);
@@ -731,8 +752,7 @@ fn weave(text: &str, meta: &str, comments: &str, tail: &str) -> String {
     }
     let mut out = out.unwrap_or_else(|| format!("{meta}{comments}{text}"));
 
-    let lower2 = out.to_lowercase();
-    if let Some(idx) = lower2.rfind("</body>") {
+    if let Some(idx) = rfind_ascii_ci(&out, "</body>") {
         out = format!("{}{}{}", &out[..idx], tail, &out[idx..]);
     } else {
         out.push_str(tail);
@@ -976,4 +996,19 @@ pub fn apply_payloads(
         return text_injection(&text, &payload_text);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weave_handles_length_changing_unicode_without_panicking() {
+        // 'İ' is 2 bytes in UTF-8 and lowercases to 3 bytes ('i' + U+0307).
+        let html = "<!DOCTYPE HTML><html><body>İİİİİ<p>hi</p></body></html>";
+        let out = weave(html, "<meta>", "<!-- c -->", "<footer>");
+        assert!(out.contains("<!DOCTYPE HTML>\n<meta><!-- c -->"));
+        assert!(out.contains("<footer></body>"));
+        assert!(out.contains("İİİİİ"));
+    }
 }

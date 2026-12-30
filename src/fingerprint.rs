@@ -20,7 +20,7 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use crate::config::CONFIG;
@@ -246,10 +246,8 @@ pub fn classify(
         ));
     }
 
-    // Hidden-file probe. NOTE: faithful to the Python original — the "?"
-    // joiner means this only matches when the trailing form collapses to a
-    // bare path; preserved verbatim so detection semantics match 1:1.
-    let lp = format!("{}?{}", path.to_lowercase(), query.to_lowercase());
+    // Hidden-file probe: match the normalized path without query string.
+    let lp = path.to_lowercase();
     let key = lp.trim_end_matches('/').trim_end();
     if HIDDEN_FILE_PATHS.contains(key) {
         hits.push(hit("hidden-file-probe", 60, format!("probed {}", path)));
@@ -289,8 +287,8 @@ pub fn classify(
 // --- Behavioral detectors ----------------------------------------------------
 
 struct BehaviorState {
-    hits: HashMap<String, Vec<(f64, String)>>,
-    options: HashMap<String, Vec<f64>>,
+    hits: HashMap<String, VecDeque<(f64, String)>>,
+    options: HashMap<String, VecDeque<f64>>,
 }
 
 static BEHAVIOR: Lazy<Mutex<BehaviorState>> = Lazy::new(|| {
@@ -323,9 +321,9 @@ pub fn behavior_observe(ip: &str, path: &str, method: &str) -> Vec<Hit> {
     }
 
     let hits = st.hits.entry(ip.to_string()).or_default();
-    hits.push((now, path.to_string()));
-    while hits.first().map(|(t, _)| now - t > window).unwrap_or(false) {
-        hits.remove(0);
+    hits.push_back((now, path.to_string()));
+    while hits.front().map(|(t, _)| now - t > window).unwrap_or(false) {
+        hits.pop_front();
     }
     let distinct: HashSet<&str> = hits.iter().map(|(_, p)| p.as_str()).collect();
     if distinct.len() >= min_paths {
@@ -342,9 +340,9 @@ pub fn behavior_observe(ip: &str, path: &str, method: &str) -> Vec<Hit> {
 
     if method == "OPTIONS" {
         let opts = st.options.entry(ip.to_string()).or_default();
-        opts.push(now);
-        while opts.first().map(|t| now - t > 60.0).unwrap_or(false) {
-            opts.remove(0);
+        opts.push_back(now);
+        while opts.front().map(|t| now - t > 60.0).unwrap_or(false) {
+            opts.pop_front();
         }
         if opts.len() >= 3 {
             out.push(hit(
@@ -404,4 +402,22 @@ pub fn hits_to_map(hits: &[Hit]) -> serde_json::Map<String, Value> {
         }
     }
     fps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_file_probe_matches_bare_and_queried_paths() {
+        let headers = HashMap::new();
+        let hits = classify("curl/8.0", &headers, "GET", "/.env", "", "");
+        assert!(hits.iter().any(|h| h.name == "hidden-file-probe"));
+
+        let hits_q = classify("curl/8.0", &headers, "GET", "/.env/", "v=1", "");
+        assert!(hits_q.iter().any(|h| h.name == "hidden-file-probe"));
+
+        let miss = classify("curl/8.0", &headers, "GET", "/index.html", "", "");
+        assert!(!miss.iter().any(|h| h.name == "hidden-file-probe"));
+    }
 }

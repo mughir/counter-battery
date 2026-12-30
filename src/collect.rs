@@ -186,6 +186,12 @@ const REG_MAX: usize = 5;
 fn registration_limited(ip: &str) -> i64 {
     let now = db::now();
     let mut m = REG_HITS.lock().unwrap();
+    if m.len() > 10_000 {
+        m.retain(|_, v| {
+            v.retain(|t| now - t < REG_WINDOW);
+            !v.is_empty()
+        });
+    }
     let hits = m.entry(ip.to_string()).or_default();
     hits.retain(|t| now - t < REG_WINDOW);
     if hits.len() >= REG_MAX {
@@ -220,11 +226,7 @@ fn validate_registration(data: &Value) -> Map<String, Value> {
 }
 
 fn platform_verdict(platform: &str, ctx: &ReqCtx) -> (String, String) {
-    let low = platform.trim().to_lowercase();
-    let host = {
-        let no_scheme = Regex::new(r"^https?://").unwrap().replace(&low, "").to_string();
-        no_scheme.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_string()
-    };
+    let host = crate::util::extract_url_host(platform).unwrap_or_default();
     let ours = self_host(ctx);
     if host.is_empty() {
         return (

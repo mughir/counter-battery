@@ -60,8 +60,55 @@ pub(crate) fn split_authority(authority: &str, default_port: u16) -> Option<(Str
     Some((host, port, sock))
 }
 
-fn has_crlf(s: &str) -> bool {
+pub(crate) fn has_crlf(s: &str) -> bool {
     s.contains(['\r', '\n'])
+}
+
+/// Extract the lowercased hostname from an `http://` or `https://` URL (or bare
+/// authority), properly stripping userinfo, path/query/fragment, port, and IPv6
+/// brackets.
+pub fn extract_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let rest = if let Some(r) = trimmed.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")) {
+        let _ = r;
+        &trimmed[7..]
+    } else if let Some(r) = trimmed.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")) {
+        let _ = r;
+        &trimmed[8..]
+    } else {
+        trimmed
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let (host, _, _) = split_authority(hostport, 80)?;
+    Some(host.to_ascii_lowercase())
+}
+
+/// Reject loopback, private, link-local, unspecified, multicast, and local-domain
+/// hosts so server-side outbound HTTP requests cannot target internal services.
+pub fn is_public_http_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h == "host.docker.internal"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return !crate::ipintel::is_private(&ip.to_string())
+            && !ip.is_unspecified()
+            && !ip.is_multicast();
+    }
+    true
 }
 
 /// Minimal raw-TCP HTTP/1.1 client — **plain `http://` only, no TLS**, the same
@@ -166,9 +213,14 @@ pub async fn http_post_json(
             .await
             .map_err(|e| format!("write {addr}: {e}"))?;
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw)
+        const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+        s.take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut raw)
             .await
             .map_err(|e| format!("read {addr}: {e}"))?;
+        if raw.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err("HTTP response exceeded 8 MiB limit".to_string());
+        }
         let (head_bytes, body_bytes) = split_http_head(&raw)
             .ok_or_else(|| "invalid HTTP response".to_string())?;
         let head = String::from_utf8_lossy(head_bytes);
@@ -264,5 +316,17 @@ mod tests {
         assert_eq!(b.len(), 16);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn extract_url_host_and_public_check_handle_edge_cases() {
+        assert_eq!(extract_url_host("http://[::1]:8080/x"), Some("::1".into()));
+        assert_eq!(extract_url_host("https://127.0.0.1@evil.example/a"), Some("evil.example".into()));
+        assert_eq!(extract_url_host("http://evil.example?a=b"), Some("evil.example".into()));
+        assert!(!is_public_http_host("::1"));
+        assert!(!is_public_http_host("127.0.0.1"));
+        assert!(!is_public_http_host("169.254.169.254"));
+        assert!(!is_public_http_host("localhost"));
+        assert!(is_public_http_host("evil.example"));
     }
 }

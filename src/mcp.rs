@@ -501,6 +501,9 @@ async fn call_tool(name: &str, args: &Value) -> Value {
             if ip.is_empty() {
                 return tool_err("ip is required");
             }
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                return tool_err("ip must be a valid IPv4 or IPv6 address");
+            }
             tool_ok(crate::ipintel::probe(&ip).await)
         }
         "cb_list_payloads" => tool_ok(console::compute_meta()),

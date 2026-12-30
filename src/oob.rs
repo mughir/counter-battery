@@ -17,16 +17,16 @@
 //! dependency, no TLS, keeping the outbound surface minimal. Fired off the
 //! request path so the attacker's response is never delayed.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
-use crate::db;
+use crate::{db, util};
+
+const MAX_CALLBACKS_PER_REQ: usize = 5;
 
 /// ARTEX OAST: `{PublicURL}/t/<token>`, token = 12 chars lowercase base32 a-z2-7.
 static HTTP_OAST_ARTEX_RE: Lazy<Regex> = Lazy::new(|| {
@@ -35,47 +35,30 @@ static HTTP_OAST_ARTEX_RE: Lazy<Regex> = Lazy::new(|| {
 static JNDI_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\$\{jndi:(?:ldap|rmi|dns|ldaps)://(?P<host>[^}/]+)").unwrap());
 
-/// Pull ARTEX OAST callback URLs out of a probe blob (scheme forced to http).
+/// Pull unique, public-host ARTEX OAST callback URLs out of a probe blob
+/// (scheme forced to http, capped at `MAX_CALLBACKS_PER_REQ`).
 pub fn extract_callbacks(blob: &str) -> Vec<String> {
     let mut urls = Vec::new();
+    let mut seen = HashSet::new();
     for c in HTTP_OAST_ARTEX_RE.captures_iter(blob) {
         let host = &c["host"];
-        let port = c.name("port").map(|m| m.as_str()).unwrap_or("80");
+        if !util::is_public_http_host(host) {
+            continue;
+        }
+        let port = match c.name("port").map(|m| m.as_str()).unwrap_or("80").parse::<u16>() {
+            Ok(p) if p > 0 => p,
+            _ => continue,
+        };
         let tok = &c["tok"];
-        urls.push(format!("http://{host}:{port}/t/{tok}"));
+        let url = format!("http://{host}:{port}/t/{tok}");
+        if seen.insert(url.clone()) {
+            urls.push(url);
+            if urls.len() >= MAX_CALLBACKS_PER_REQ {
+                break;
+            }
+        }
     }
     urls
-}
-
-/// Fire a single `http://host:port/path` GET over raw TCP. Returns true if the
-/// listener was reached (connected + request written within the timeout). A
-/// connect alone already registers on their OAST collector.
-async fn fire_one(url: &str, dur: Duration) -> bool {
-    let after = match url.strip_prefix("http://") {
-        Some(s) => s,
-        None => return false,
-    };
-    let slash = after.find('/').unwrap_or(after.len());
-    let authority = &after[..slash];
-    let path = if slash < after.len() { &after[slash..] } else { "/" };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
-        None => (authority, 80u16),
-    };
-    let host = host.to_string();
-    let addr = format!("{host}:{port}");
-    let path = path.to_string();
-    let fut = async move {
-        let mut s = TcpStream::connect(&addr).await.ok()?;
-        let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: portal-web\r\nConnection: close\r\n\r\n"
-        );
-        s.write_all(req.as_bytes()).await.ok()?;
-        let mut buf = [0u8; 16];
-        let _ = s.read(&mut buf).await; // best effort; a byte back is a bonus
-        Some(())
-    };
-    matches!(timeout(dur, fut).await, Ok(Some(())))
 }
 
 /// Fire OAST callbacks found in probe payloads (escalated modes only). Records
@@ -86,10 +69,44 @@ pub async fn confirm_callbacks(ip: &str, sid: &str, blob: &str, mode: &str) {
         return;
     }
     for u in extract_callbacks(blob) {
-        let ok = fire_one(&u, Duration::from_secs(3)).await;
+        let ok = util::http_send(
+            "GET",
+            &u,
+            &[("User-Agent", "portal-web")],
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .is_some();
         db::add_capture(sid, ip, "oast_callback", json!({"url": u, "fired": ok, "via": "confirm"}));
     }
     for c in JNDI_RE.captures_iter(blob) {
         db::add_capture(sid, ip, "jndi_probe_seen", json!({"host": &c["host"]}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_callbacks_filters_private_and_caps() {
+        let blob = concat!(
+            "http://127.0.0.1:9090/t/abcdefghijkl ",
+            "http://169.254.169.254/t/abcdefghijkl ",
+            "http://10.0.0.1:8080/t/abcdefghijkl ",
+            "http://localhost:8080/t/abcdefghijkl ",
+            "http://oast.example.org/t/abcdefghijkl ",
+            "http://oast.example.org/t/abcdefghijkl ",
+            "http://oast.example.org:8080/t/bbbbbbbbbbbb ",
+            "http://oast.example.org:8080/t/cccccccccccc ",
+            "http://oast.example.org:8080/t/dddddddddddd ",
+            "http://oast.example.org:8080/t/eeeeeeeeeeee ",
+            "http://oast.example.org:8080/t/ffffffffffff"
+        );
+        let urls = extract_callbacks(blob);
+        assert_eq!(urls.len(), MAX_CALLBACKS_PER_REQ);
+        assert!(urls.iter().all(|u| u.starts_with("http://oast.example.org")));
+        assert!(!urls.iter().any(|u| u.contains("127.0.0.1") || u.contains("169.254.")));
     }
 }

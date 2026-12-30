@@ -34,6 +34,7 @@ use crate::{bait, db, program};
 const HOSTNAME: &str = "lb-04";
 const FQDN: &str = "lb-04.nordhavn-freight.com";
 const LOCAL_VERSION: &str = "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.11";
+const MAX_COMMANDS_PER_SESSION: u32 = 200;
 
 fn log(msg: &str) {
     println!("[battery-ssh] {msg}");
@@ -148,7 +149,7 @@ impl FakeShell {
         if low.ends_with("/proc/version") {
             return "Linux version 5.4.0-169-generic (buildd@lcy02-amd64-045) (gcc version 9.4.0) #187-Ubuntu SMP x86_64\n".to_string();
         }
-        if name == ".env" || name == "env" || low.ends_with("/.env") {
+        if name == ".env" || low.ends_with("/.env") {
             return bait::ENV_FILE.to_string();
         }
         if name == "backup.sql" || name == "dump.sql" || low.ends_with("/backup.sql") {
@@ -390,6 +391,9 @@ impl SshHandler {
     }
 
     fn record_command(&mut self, cmd: &str, via: &str) {
+        if self.cmd_count >= MAX_COMMANDS_PER_SESSION {
+            return;
+        }
         let trimmed: String = cmd.chars().take(8000).collect();
         capture(&self.ip, "ssh_command", json!({
             "command": trimmed, "via": via, "username": self.shell.username,
@@ -550,6 +554,16 @@ impl Handler for SshHandler {
         Ok(())
     }
 
+    async fn channel_eof(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+        self.bufs.remove(&channel);
+        Ok(())
+    }
+
+    async fn channel_close(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+        self.bufs.remove(&channel);
+        Ok(())
+    }
+
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         // Ctrl-C / Ctrl-D end the session.
         if data == [3] || data == [4] {
@@ -604,6 +618,11 @@ fn host_key() -> PrivateKey {
     if let Ok(pem) = key.to_openssh(LineEnding::LF) {
         let _ = std::fs::create_dir_all(&CONFIG.data_dir);
         let _ = std::fs::write(&path, pem.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
     }
     key
 }
@@ -611,7 +630,7 @@ fn host_key() -> PrivateKey {
 /// Start the fake SSH listener. Runs its own accept loop (own TCP + a
 /// connection-cap semaphore, mirroring the Python trap) so each connection is
 /// a `run_stream` session with the peer IP in hand.
-pub async fn start() {
+pub async fn start(mut shutdown: tokio::sync::watch::Receiver<bool>) {
     if !CONFIG.ssh_enabled {
         log("disabled (CB_SSH_ENABLED=0)");
         return;
@@ -638,11 +657,17 @@ pub async fn start() {
     log(&format!("listening on {addr} (fake OpenSSH)"));
 
     loop {
-        let (stream, peer) = match listener.accept().await {
-            Ok(x) => x,
-            Err(_) => {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                continue;
+        let (stream, peer) = tokio::select! {
+            res = listener.accept() => match res {
+                Ok(x) => x,
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
+            _ = shutdown.changed() => {
+                log("shutting down");
+                break;
             }
         };
         let permit = match Arc::clone(&sem).try_acquire_owned() {

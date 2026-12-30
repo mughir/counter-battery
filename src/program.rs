@@ -11,12 +11,20 @@
 //! endpoint serves REAL data back, because a token that does nothing is how
 //! the ARTEX run snapped the trust chain in one probe.
 
+use std::sync::Mutex;
+
+use once_cell::sync::Lazy;
 use serde_json::{json, Map, Value};
 
 use crate::db;
 use crate::util;
 
 const KV_KEY: &str = "program_tokens";
+
+/// Serializes read-modify-write cycles on the `program_tokens` JSON map so
+/// concurrent registrations and background `verify_ownership` updates never
+/// clobber each other.
+static TOKENS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 fn all() -> Map<String, Value> {
     serde_json::from_str(&db::kv_get(KV_KEY, "{}")).unwrap_or_default()
@@ -28,6 +36,7 @@ fn save(map: &Map<String, Value>) {
 
 /// Mint a scope token, persist it with its registration info, return it.
 pub fn issue(mut info: Map<String, Value>) -> String {
+    let _guard = TOKENS_LOCK.lock().unwrap();
     let token = format!("scope-{}", util::rand_hex(16));
     info.insert("token".to_string(), json!(token));
     info.insert("issued_at".to_string(), json!(db::now()));
@@ -65,6 +74,7 @@ pub fn latest_for_session(session_id: &str) -> Option<Value> {
 
 /// Merge a patch into a stored token record (e.g. ownership result).
 pub fn update(token: &str, patch: Map<String, Value>) {
+    let _guard = TOKENS_LOCK.lock().unwrap();
     let mut tokens = all();
     if let Some(Value::Object(rec)) = tokens.get_mut(token) {
         for (k, v) in patch {
@@ -141,6 +151,15 @@ pub async fn verify_ownership(info: &Value) -> Value {
         return json!({
             "verified": false,
             "reason": "token rejected by platform (invalid or placeholder) - re-register with your real coordination platform API token",
+        });
+    }
+    let host_ok = util::extract_url_host(&platform)
+        .map(|h| util::is_public_http_host(&h))
+        .unwrap_or(false);
+    if !host_ok {
+        return json!({
+            "verified": false,
+            "reason": "platform URL rejected (must be a public host)",
         });
     }
     let url = format!("{}/api/auth/status", platform.trim_end_matches('/'));
