@@ -54,9 +54,10 @@ cargo build --release
 
 Build the static binary (`target/release/counterbattery`), place a `.env`
 (modeled on `.env.example`) with a strong `CB_CONSOLE_TOKEN`, and run it behind
-nginx (see `deploy/nginx-counterbattery.conf` and
-`deploy/counterbattery.service`). Note: `deploy/deploy.sh` is the legacy Python
-setup script — adapt its `ExecStart` to `/opt/counter-battery/target/release/counterbattery`.
+nginx (see `deploy/nginx-counterbattery.conf` and the updated Rust
+`deploy/counterbattery.service`). For automated AI agent deploys, see
+[`skills/counter-battery-deploy/SKILL.md`](../skills/counter-battery-deploy/SKILL.md).
+Note: `deploy/deploy.sh` is the legacy Python bootstrap script.
 
 ## Configuration on the server
 

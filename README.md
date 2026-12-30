@@ -22,6 +22,7 @@ hostile parsing.
 | [docs/FINGERPRINTS.md](docs/FINGERPRINTS.md) | Static signatures, payload-shape rules, behavioral detectors, verdict bands, private hook |
 | [docs/PAYLOADS.md](docs/PAYLOADS.md) | Delivery vectors, file artifacts, staged ladder, LLM gateway, OOB confirmation |
 | [deploy/DEPLOY.md](deploy/DEPLOY.md) | Production deployment behind nginx / Cloudflare, trusted proxies, SSH trap exposure |
+| [skills/counter-battery-deploy/SKILL.md](skills/counter-battery-deploy/SKILL.md) | AI agent skill for building, deploying, operating, and pruning Counter Battery |
 | [tools/README.md](tools/README.md) | Optional Go tool binaries (`keyauthgen` / `sshuser`) served via `CB_TOOLS_DIR` |
 
 ## Quick start
@@ -77,9 +78,9 @@ paginate harvested intel, and apply containment modes directly:
 | `src/ssh.rs` | Fake OpenSSH service (`russh` with `ring`): accepts any login, captures creds/pubkeys/commands, serves an inert fictional shell |
 | `src/ipintel.rs` | Attacker-infra intel: rDNS, ip-api.com geo/ASN (gated), curated TCP/HTTP probe sweep, forwarded-header real-IP leads |
 | `src/identity.rs` | Campaign correlation: union-find across sessions sharing strong identity tokens across IP rotation |
-| `src/console.rs` + `assets/console.html` | Loopback Fire Control dashboard + REST API + OpenAPI/discovery endpoints |
+| `src/console/` + `assets/console.html` | Loopback Fire Control dashboard (`mod.rs`, `auth.rs`, `openapi.rs`, `queries.rs`) + REST API + OpenAPI/discovery endpoints |
 | `src/mcp.rs` | Built-in MCP (`2025-06-18`) server (Streamable HTTP + `counterbattery mcp` stdio bridge) |
-| `src/main.rs` | Sensor middleware, trap dispatch, CLI entrypoint, and service runner |
+| `src/main.rs` | Sensor middleware, trap dispatch, graceful shutdown, 6h retention loop, CLI entrypoint, and service runner |
 | `build.rs` | Compiles in `src/signatures_local.rs` when present (private-build signature hook) |
 
 ## Private-build signature hook
@@ -95,6 +96,7 @@ To keep the public tree generic while supporting private signature sets:
 
 ## Operational notes
 
+- **Data retention & manual cleanup**: opt-in scheduled cleanup runs every 6 hours (`> 7`, `> 30`, `> 90`, `> 365` days), plus manual **Clean now** (including `0` = all time) via the CONTROL UI, `POST /fire-control/api/retention/run`, or MCP `cb_prune_data`. Selectable categories: `ssh_noise`, `events`, `captures_other`, `sessions`, `ipintel`.
 - **Raw-TCP HTTP (no TLS client)**: outbound `notify` webhooks,
   `verify_ownership` checks, OOB callbacks, and `ipintel` probes use plain
   `http://` via `util::http_send`.

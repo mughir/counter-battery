@@ -65,7 +65,8 @@ All tools return both human-readable JSON `content[0].text` and typed `structure
 | `cb_command_session` | state-changing | Set mode / payload stack / custom text for one session (`offline` sheds immediately) |
 | `cb_command_bulk` | state-changing | Apply mode / payloads to multiple IPs at once |
 | `cb_command_global` | state-changing | Set global default mode / payloads |
-| `cb_update_settings` | state-changing | Update `auto_escalate`, `llm_action`, `llm_action_after`, `llm_stage_rounds`, `llm_custom_text`, `notify_webhook` |
+| `cb_update_settings` | state-changing | Update `auto_escalate`, `llm_action`, `llm_action_after`, `llm_stage_rounds`, `llm_custom_text`, `notify_webhook`, `retention_enabled`, `retention_days` (`7\|30\|90\|365`), `retention_targets` |
+| `cb_prune_data` | destructive | Manually delete data older than `days` (`0` = all time, `7`, `30`, `90`, `365`) for selected `targets` (`ssh_noise`, `events`, `captures_other`, `sessions`, `ipintel`) |
 
 ## Resources & Prompts
 

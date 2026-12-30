@@ -30,7 +30,7 @@ Counter Battery is a **single static Rust binary** (`axum` + `tokio` + `russh` +
 
 | Module | Role |
 |---|---|
-| `src/main.rs` | The bait application, sensor middleware, trap dispatch, CLI entrypoint (`counterbattery mcp`), and runner (bait `0.0.0.0:8081`, console `127.0.0.1:9090`, optional SSH trap `0.0.0.0:2222`). |
+| `src/main.rs` | The bait application, sensor middleware (streaming bypass), trap dispatch, CLI entrypoint (`counterbattery mcp`), coordinated graceful shutdown (`watch` channel), periodic data-retention loop (every 6h, opt-in), and runner (bait `0.0.0.0:8081`, console `127.0.0.1:9090`, optional SSH trap `0.0.0.0:2222`). |
 | `src/bait.rs` | The fiction — an unattended `logs.` box ("logview 0.9.4", nginx/1.18.0 + PHP/7.4.3). Bait pages, leaked files, admin panel, APIs, poison-mode fake vulns, `/assets/metrics.js` beacon, `/ops/tools/`, and legacy-admin endpoints. |
 | `src/secrets.rs` | Passive credential/model harvest: scans headers, query, and body for vendor API keys, bearer tokens, JWTs (decoded claims), and model names independent of the LLM-gateway ladder. |
 | `src/identity.rs` | Campaign correlation: union-find linking sessions across rotating IPs by shared enrollment fields, API keys, JWTs, SSH usernames/passwords/public keys, and URLs in SSH commands. Derived from the capture ledger (cached). |
@@ -40,9 +40,10 @@ Counter Battery is a **single static Rust binary** (`axum` + `tokio` + `russh` +
 | `src/collect.rs` | Capture traps: `/compliance/evidence`, `/compliance/assessment/enroll`, `/compliance/scope/{token}`, `/compliance/ai-egress/handoff`, AI-egress gateway (`/ai-egress/*`, OpenAI / Anthropic / Gemini + SSE), `/mcp`, `/webhook`, `/oast/{token}`, and legacy aliases. |
 | `src/oob.rs` | OOB confirmation — extracts attacker OAST callback URLs from probe payloads and fires them over raw-TCP HTTP in escalated modes. |
 | `src/ipintel.rs` | Attacker-infrastructure intel: background rDNS + geo/ASN enrichment, forwarded-header real-IP candidates, and defender-triggered active probes. |
-| `src/console.rs` + `assets/console.html` | Defender console: REST API, OpenAPI 3.1 / health / agent manifest discovery, and single-file dashboard UI. |
+| `src/console/` (`mod.rs`, `auth.rs`, `openapi.rs`, `queries.rs`) + `assets/console.html` | Defender console: auth & IP allowlist (`auth.rs`), OpenAPI 3.1 / health / agent manifest discovery (`openapi.rs`), shared compute layer for REST + MCP (`queries.rs`), HTTP handlers running heavy reads via `spawn_blocking` (`mod.rs`), and single-file dashboard UI. |
 | `src/mcp.rs` | Built-in MCP (`2025-06-18`) server: Streamable HTTP (`/fire-control/mcp`) and stdio bridge (`counterbattery mcp`). |
-| `src/db.rs` | SQLite store (`rusqlite`, bundled): `sessions`, `events`, `captures`, `commands`, `kv`, `ipintel`. |
+| `src/db.rs` | SQLite store (`rusqlite`, bundled, WAL mode + `busy_timeout=5000` + indexes): `sessions`, `events`, `captures`, `commands`, `kv`, `ipintel`, plus retention/pruning engine (`prune_data`, `retention_config`). |
+| `src/util.rs` | Shared helpers: token generation, CRLF guards, bounded raw-TCP HTTP clients (`http_send`, `http_post_json`), URL host extraction (`extract_url_host`), and public-host validation (`is_public_http_host`). |
 | `src/config.rs` | Environment-driven settings and `.env` loader. |
 | `src/realip.rs` | Real client IP resolution behind trusted proxies. |
 | `build.rs` | Detects optional gitignored `src/signatures_local.rs` and enables `cfg(signatures_local)`. |
@@ -109,6 +110,9 @@ same endpoints behave like a normal (unpatched-looking) site.
 - **SSH trap is non-pivotable** — the fake shell never executes a command,
   never serves a private key, and answers outbound `ssh`/`scp`/`curl`/`wget`/
   `git` with a plausible error; those commands are recorded as intel only.
+- **Graceful shutdown & retention** — all three listeners (`bait`, `ssh`, `console`) and the 6-hour opt-in `retention_loop` share a `tokio::sync::watch` shutdown signal. Data retention supports `> 7`, `> 30`, `> 90`, `> 365` days (plus manual `0` = all-time wipe) across selectable categories (`ssh_noise`, `events`, `captures_other`, `sessions`, `ipintel`).
+- **Outbound host safety** — both OOB callback confirmation (`src/oob.rs`) and ownership verification (`src/program.rs`) validate targets through `util::is_public_http_host()` to reject loopback, private, link-local, unspecified, and local-domain hosts.
+- **Deduplicated artifact pinning** — optional `/ops/tools/*` binaries served by `src/bait.rs` are stored content-addressed under `toolblob:{fname}:{sha1[..16]}` with lightweight per-IP references under `toolpin:{ip}:{fname}`.
 - **Attribution is derived, not duplicated** — campaigns are recomputed from
   the capture ledger and cached by capture count; there is no second identity
   store to drift out of sync.

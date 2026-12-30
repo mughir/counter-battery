@@ -91,7 +91,13 @@ API: `GET /fire-control/api/ipintel/{ip}` · `POST /fire-control/api/ipintel/{ip
 
 **CONTROL** — global defaults: mode + payload stack + custom text for
 unknown sessions, auto-escalation toggle, LLM gateway action
-(terminate / loop / ok), and the capture ledger.
+(terminate / loop / ok / stage / 404 / burn), **data retention & manual
+cleanup** (scheduled `> 7 / > 30 / > 90 / > 365 days` every 6h, plus a
+separate **Clean now** selector including `All time` across `ssh_noise`,
+`events`, `captures_other`, `sessions`, and `ipintel`), and the capture
+ledger.
+
+![Control view](img/console-control.png)
 
 ## Protecting the console
 
@@ -136,7 +142,8 @@ All under `/fire-control/api/*` (on the console port):
 | `GET payloads` / `GET meta` | catalog + mode/payload explanations |
 | `GET harvest` | LLM keys / models / enrollments / SSH credentials + commands / JWTs / campaigns / mined URLs |
 | `GET campaigns` | campaign identities linking sessions across IPs |
-| `POST settings` | `{auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text}` |
+| `POST settings` | `{auto_escalate, llm_action, llm_action_after, llm_stage_rounds, notify_webhook, llm_custom_text, retention_enabled, retention_days, retention_targets}` |
+| `POST retention/run` | Manually prune data: `{days: 0\|7\|30\|90\|365, targets[]}` (`0` = all time; valid targets: `ssh_noise`, `events`, `captures_other`, `sessions`, `ipintel`) |
 
 Gateway actions are `terminate`, `loop`, `ok`, `404`, `stage` (N neutral
 rounds then a follow-up action), and `burn` — a long, exhaustive attestation

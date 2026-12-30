@@ -1,5 +1,5 @@
 [Unit]
-Description=Counter Battery honeypot (bait :8081 + console :9090 loopback)
+Description=Counter Battery honeypot (Rust: bait :8081 + console :9090 loopback + SSH :2222)
 After=network.target
 
 [Service]
@@ -7,7 +7,7 @@ Type=simple
 User=cbattery
 Group=cbattery
 WorkingDirectory=/opt/counter-battery
-ExecStart=/opt/counter-battery/.venv/bin/python -m counterbattery
+ExecStart=/opt/counter-battery/target/release/counterbattery
 Restart=always
 RestartSec=5
 
@@ -15,12 +15,12 @@ RestartSec=5
 Environment=CB_CONSOLE_BIND=127.0.0.1
 Environment=CB_CONSOLE_PORT=9090
 
-# Harden: only the intel DB and .env (for live token changes) are writable.
+# Harden: only the app root (for atomic .env updates) and data/ are writable.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/opt/counter-battery/data /opt/counter-battery/.env
+ReadWritePaths=/opt/counter-battery/data /opt/counter-battery
 
 [Install]
 WantedBy=multi-user.target
